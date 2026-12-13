@@ -8,6 +8,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -103,7 +104,7 @@ def job_runner(settings: RAGSettings, max_workers: int) -> JobRunner | QueueJobR
     return QueueJobRunner(RedisJobStore(redis.Redis.from_url(redis_url)), ArqQueue(redis_url))
 
 
-def create_app(
+def create_app(  # noqa: PLR0915 (one function registers every route)
     settings: RAGSettings | None = None,
     embedding=None,
     llm_factory: Callable[[str | None, str | None], LLM | None] = default_llm,
@@ -178,6 +179,19 @@ def create_app(
     def search(repo_id: str, body: SearchIn) -> list[dict]:
         chunks = ready_index(repo_id).retrieve(body.query, body.k)
         return [source_dict(n, chunk) for n, chunk in enumerate(chunks, 1)]
+
+    @app.get("/repos/{repo_id}/symbols")
+    def symbols(repo_id: str, name: str) -> list[dict]:
+        """Where a function, class or method is defined; `name` may be qualified (Class.method) or plain."""
+        hits = ready_index(repo_id).ensure_graph().find_symbols(name)
+        return [
+            {"path": h.path, "name": h.name, "kind": h.kind, "start_line": h.start, "end_line": h.end} for h in hits
+        ]
+
+    @app.get("/repos/{repo_id}/symbols/{name}/callers")
+    def callers(repo_id: str, name: str) -> list[dict]:
+        """Every call of a name in the repo, with the file, line and the definition the call sits in."""
+        return [asdict(hit) for hit in ready_index(repo_id).ensure_graph().callers(name)]
 
     @app.post("/repos/{repo_id}/tools/{name}")
     def tool(repo_id: str, name: str, arguments: Annotated[dict | None, Body()] = None, k: int = SEARCH_K) -> dict:
