@@ -1,9 +1,10 @@
-# Services for local development: Qdrant (shared vector index) and Redis (index job queue).
+# Services for local development: Qdrant (shared vector index), Redis (index job queue) and
+# Postgres (code graph: who defines and calls what).
 #
 #   docker compose -f docker-compose.dev.yml up -d
 #
-# Both listen on 127.0.0.1 only. Then run the API and the worker with
-# RAG_VECTOR_STORE=qdrant and REDIS_URL=redis://127.0.0.1:6379 (see README).
+# All listen on 127.0.0.1 only. Then run the API and the worker with RAG_VECTOR_STORE=qdrant,
+# REDIS_URL=redis://127.0.0.1:6379 and RAG_DATABASE_URL=postgresql://rag:rag@127.0.0.1:5432/rag (see README).
 
 services:
   qdrant:
@@ -23,6 +24,24 @@ services:
       - redis_data:/data
     restart: unless-stopped
 
+  postgres:
+    image: postgres:18.7-alpine3.25
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag  # local development only; the port is bound to 127.0.0.1
+      POSTGRES_DB: rag
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
 volumes:
   qdrant_data:
   redis_data:
+  postgres_data:

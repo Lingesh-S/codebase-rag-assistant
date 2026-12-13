@@ -77,6 +77,8 @@ codebase-rag-assistant/
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
 ├── utils/chunker.py         # AST / tree-sitter / language-aware chunking with line numbers
 ├── utils/symbols.py         # definitions per file (names, kinds, line ranges) via tree-sitter
+├── utils/graph.py           # definitions and references (calls, imports) of one file
+├── graph/store.py           # code graph: in memory, or in Postgres when RAG_DATABASE_URL is set
 ├── embeddings/embedder.py   # fastembed embedding model + cross-encoder reranker
 ├── vectorstore/vector_store.py  # Chroma collection with incremental sync
 ├── vectorstore/qdrant_store.py  # Qdrant collection: dense + sparse vectors, hybrid query
@@ -84,7 +86,7 @@ codebase-rag-assistant/
 ├── evaluation/              # labelled questions, retrieval benchmark, agent vs one-shot answer eval
 ├── tests/                   # pytest suite
 ├── sample_codebase/         # demo project used by the app, tests and evaluation
-├── docker-compose.dev.yml   # Qdrant and Redis for local development
+├── docker-compose.dev.yml   # Qdrant, Redis and Postgres for local development
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -170,18 +172,33 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `GET /jobs/{job_id}` | Job status, stage and progress (`done` of `total`) |
 | `POST /repos/{id}/search` | `{"query": "...", "k": 6}`: ranked passages with file and line numbers |
 | `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
+| `GET /repos/{id}/symbols?name=` | Where a function, class or method is defined (`name` can be `Class.method` or just `method`), with exact line ranges |
+| `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
 | `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
 
 By default `/chat` runs the agent: the model works through the codebase with four tools (`search_code`, `read_file`, `list_dir` and `grep`, all limited to the indexed files), so it can follow a call from one file into the next. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
 
+**Code graph (Postgres)**
+
+Indexing also records where every function, class and method is defined and what each file calls and imports (Python with `ast`, 11 other languages with tree-sitter). The two graph endpoints above answer "where is X defined" and "who calls X" from that record instead of by text similarity. Names are matched by their last part, so `total` and `Cart.total` both find calls of a method called `total` (and `json.load` counts as a call of `load`).
+
+The graph lives in memory by default. To keep it in Postgres, shared by the API and the worker and updated only for the files that changed:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d postgres
+# RAG_DATABASE_URL=postgresql://rag:rag@127.0.0.1:5432/rag
+```
+
+The Postgres tests run when a database answers at `RAG_TEST_DATABASE_URL` (the same address by default) and are skipped otherwise.
+
 **Index worker (Qdrant + Redis)**
 
 By default index jobs run on threads inside the API and the index is a local Chroma folder. For large repositories, run indexing in a separate worker process instead. Chroma cannot take writes from two processes, so this mode uses Qdrant:
 
 ```bash
-docker compose -f docker-compose.dev.yml up -d   # Qdrant on 127.0.0.1:6333, Redis on 127.0.0.1:6379
+docker compose -f docker-compose.dev.yml up -d   # Qdrant on 127.0.0.1:6333, Redis on 127.0.0.1:6379, Postgres on 127.0.0.1:5432
 ```
 
 Then set these in `.env` (or the shell) and start both processes:
@@ -236,6 +253,7 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 | `RAG_PERSIST_DIR` | `chroma_db` | Where the Chroma index is stored |
 | `RAG_VECTOR_STORE` | `chroma` | `chroma` (local folder, no server) or `qdrant` (shared server, hybrid search inside Qdrant) |
 | `QDRANT_URL` | `http://127.0.0.1:6333` | Qdrant server used when `RAG_VECTOR_STORE=qdrant` |
+| `RAG_DATABASE_URL` | unset | Postgres address for the code graph (`postgresql://rag:rag@127.0.0.1:5432/rag` with the dev compose file); unset keeps the graph in memory |
 | `REDIS_URL` | unset | Set it to send API index jobs to the worker (`python -m api.worker`); needs `RAG_VECTOR_STORE=qdrant` |
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
 | `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
