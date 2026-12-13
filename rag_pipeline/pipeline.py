@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from embeddings.embedder import DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, get_embedding_model, get_reranker
+from graph.store import MemoryGraph, PostgresGraph, open_graph
 from loaders.code_loader import load_codebase
 from rag_pipeline.generator import (
     LLM,
@@ -17,6 +18,7 @@ from rag_pipeline.generator import (
 )
 from retriever.code_retriever import HybridRetriever
 from utils.chunker import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, chunk_documents
+from utils.graph import FileGraph, extract_graph
 from vectorstore.qdrant_store import QdrantStore
 from vectorstore.vector_store import CodeVectorStore, IndexStats, StoredChunk, collection_name_for
 
@@ -33,6 +35,8 @@ class RAGSettings:
     # Chroma needs no server, so it suits Streamlit Cloud and offline use; Qdrant is shared by the API and worker.
     vector_store: str = field(default_factory=lambda: os.getenv("RAG_VECTOR_STORE", "chroma"))
     qdrant_url: str = field(default_factory=lambda: os.getenv("QDRANT_URL", "http://127.0.0.1:6333"))
+    # Postgres holds the code graph (who defines and calls what); without it the graph stays in memory.
+    database_url: str | None = field(default_factory=lambda: os.getenv("RAG_DATABASE_URL") or None)
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     rerank_model: str | None = DEFAULT_RERANK_MODEL  # loaded on first use; None disables reranking
     rerank_top_n: int = 10
@@ -95,6 +99,7 @@ class RAGPipeline:
         self.store = open_store(
             self.settings, embedding, collection_name or collection_name_for(str(self.codebase_path))
         )
+        self.graph = open_graph(self.settings, collection_name or collection_name_for(str(self.codebase_path)))
         self.retriever = HybridRetriever(
             self.store, reranker, candidate_k=self.settings.candidate_k, rerank_top_n=self.settings.rerank_top_n
         )
@@ -111,9 +116,21 @@ class RAGPipeline:
         report("Splitting code", len(documents), len(documents))
         chunks = chunk_documents(documents, self.settings.chunk_size, self.settings.chunk_overlap)
         stats = self.store.sync(chunks, progress=lambda done, total: report("Embedding", done, total))
+        report("Building code graph", len(documents), len(documents))
+        self.graph.sync(self._file_graphs(documents))
         report("Building keyword index", stats.total_chunks, stats.total_chunks)
         self.retriever.refresh()
         return stats
+
+    @staticmethod
+    def _file_graphs(documents) -> list[FileGraph]:
+        return [extract_graph(d.metadata["source"], d.page_content, d.metadata["language"]) for d in documents]
+
+    def ensure_graph(self) -> MemoryGraph | PostgresGraph:
+        """The code graph, filled from the files when this process has not built it (the worker did the indexing)."""
+        if self.graph.counts()["files"] == 0:
+            self.graph.sync(self._file_graphs(load_codebase(self.codebase_path)))
+        return self.graph
 
     def retrieve(
         self, query: str, k: int | None = None, rerank: bool = False, path_prefix: str | None = None

@@ -88,7 +88,7 @@ def test_build_reports_its_stages_in_order(codebase, make_rag):
     stats = rag.build_knowledge_base(progress=lambda stage, done, total: events.append((stage, done, total)))
 
     stages = list(dict.fromkeys(stage for stage, _, _ in events))
-    assert stages == ["Reading files", "Splitting code", "Embedding", "Building keyword index"]
+    assert stages == ["Reading files", "Splitting code", "Embedding", "Building code graph", "Building keyword index"]
     embedding = [(done, total) for stage, done, total in events if stage == "Embedding"]
     assert embedding[-1] == (stats.chunks_added, stats.chunks_added)
 
@@ -145,3 +145,37 @@ def test_answer_events_report_the_rewrite_before_searching(codebase, make_rag):
     assert next(events) == Step("Rewriting the follow-up question")
     assert next(events) == Step("Searching the codebase")
     assert next(events).search_query == "What is the cart total?"
+
+
+def test_indexing_fills_the_code_graph(codebase, make_rag):
+    rag = make_rag(codebase)
+    rag.build_knowledge_base()
+
+    assert [(s.path, s.name) for s in rag.graph.find_symbols("add_item")] == [("app/cart.py", "ShoppingCart.add_item")]
+    assert [(h.path, h.line, h.from_symbol) for h in rag.graph.callers("append")] == [
+        ("app/cart.py", 8, "ShoppingCart.add_item")
+    ]
+    assert [(h.path, h.from_symbol) for h in rag.graph.callers("fetchWithRetry")] == [
+        ("web/client.js", "fetchWithRetry")
+    ]
+
+
+def test_reindexing_updates_the_graph_for_changed_files_only(codebase, make_rag):
+    rag = make_rag(codebase)
+    rag.build_knowledge_base()
+    (codebase / "app" / "cart.py").write_text("def checkout():\n    return add_item()\n", encoding="utf-8")
+    (codebase / "web" / "client.js").unlink()
+
+    rag.build_knowledge_base()
+
+    assert rag.graph.find_symbols("ShoppingCart") == []
+    assert [h.from_symbol for h in rag.graph.callers("add_item")] == ["checkout"]
+    assert rag.graph.callers("fetchWithRetry") == []
+
+
+def test_ensure_graph_builds_it_when_the_index_came_from_another_process(codebase, make_rag):
+    make_rag(codebase).build_knowledge_base()
+    reader = make_rag(codebase)  # opens the existing index, as the API does after a worker job
+    assert reader.graph.counts()["files"] == 0
+
+    assert reader.ensure_graph().find_symbols("ShoppingCart")
