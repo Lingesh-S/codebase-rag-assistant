@@ -16,7 +16,8 @@ SEARCH_K = 6  # the web app's and the CLI's default, so all three show the same 
 INSTRUCTIONS = (
     "Search and read a codebase through a hybrid (semantic + keyword) index. Call index_repo once with a folder "
     "path or a GitHub URL; indexing again later only re-reads changed files. Then use search_code to find code by "
-    "meaning, grep for exact names, read_file for exact lines and list_dir for the layout. When more than one "
+    "meaning, grep for exact names, read_file for exact lines, list_dir for the layout, and who_calls or "
+    "find_references for exact call sites and usages. When more than one "
     "repository is indexed, pass repo (its id, folder path or GitHub URL) to every tool."
 )
 
@@ -127,5 +128,18 @@ def create_server(backend: Backend, index_wait: float = INDEX_WAIT_SECONDS) -> M
     def grep(pattern: str, repo: str | None = None, path: str | None = None) -> str:
         """Find lines matching a regular expression (case-sensitive) in the repository's indexed files."""
         return run(repo, "grep", {"pattern": pattern, "path": path})
+
+    @server.tool()
+    def find_references(name: str, repo: str | None = None) -> str:
+        """
+        Where a function, class or method is defined and every place that imports, calls or uses it, from the
+        code graph (exact, not a similarity search). name may be qualified, like Cart.total.
+        """
+        return run(repo, "find_references", {"name": name})
+
+    @server.tool()
+    def who_calls(name: str, repo: str | None = None) -> str:
+        """Every call site of a function or method: file, line and the function that makes the call."""
+        return run(repo, "who_calls", {"name": name})
 
     return server

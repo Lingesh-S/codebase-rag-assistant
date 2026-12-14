@@ -44,7 +44,16 @@ def test_the_server_offers_the_codebase_tools(local_backend):
         async with Client(create_server(local_backend)) as client:
             return {tool.name for tool in (await client.list_tools()).tools}
 
-    assert anyio.run(names) == {"index_repo", "index_status", "search_code", "read_file", "list_dir", "grep"}
+    assert anyio.run(names) == {
+        "index_repo",
+        "index_status",
+        "search_code",
+        "read_file",
+        "list_dir",
+        "grep",
+        "find_references",
+        "who_calls",
+    }
 
 
 def test_a_session_indexes_a_folder_then_searches_and_reads_it(local_backend, codebase):
@@ -149,3 +158,19 @@ def test_the_stdio_command_serves_the_tools():
             return {tool.name for tool in (await client.list_tools()).tools}
 
     assert "search_code" in anyio.run(names)
+
+
+def test_graph_tools_answer_from_the_code_graph(local_backend, codebase):
+    _, callers, references, missing = session(
+        create_server(local_backend),
+        ("index_repo", {"repo": str(codebase)}),
+        ("who_calls", {"name": "fetchWithRetry"}),
+        ("find_references", {"name": "hash_password"}),
+        ("who_calls", {"name": "nothing_here"}),
+    )
+
+    assert not callers[1] and not references[1]
+    assert "1 call of fetchWithRetry:" in callers[0]
+    assert "web/client.js line 2, in fetchWithRetry" in callers[0]
+    assert "[1] app/auth.py lines 5-7: function hash_password" in references[0]
+    assert missing[0].startswith("No calls of nothing_here")

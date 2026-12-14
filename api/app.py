@@ -195,7 +195,7 @@ def create_app(  # noqa: PLR0915 (one function registers every route)
 
     @app.post("/repos/{repo_id}/tools/{name}")
     def tool(repo_id: str, name: str, arguments: Annotated[dict | None, Body()] = None, k: int = SEARCH_K) -> dict:
-        """Runs one of the agent's tools (search_code, read_file, list_dir, grep) for MCP and other clients."""
+        """Runs one of the agent's tools (search_code, read_file, list_dir, grep, find_references, who_calls)."""
         return tool_result(ready_index(repo_id), name, arguments or {}, k)
 
     @app.post("/repos/{repo_id}/chat", responses={200: {"content": {"text/event-stream": {}}}})
