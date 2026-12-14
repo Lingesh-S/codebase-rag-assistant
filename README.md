@@ -55,7 +55,7 @@ Explore your own project files with natural language queries — understand, deb
 | Chunking | Python is parsed with `ast` so each function, class or method stays whole; large classes are split per method (`Class.method`). JavaScript, TypeScript and TSX, Java, Go, Rust, C, C++, C#, Ruby, PHP and Kotlin are parsed with tree-sitter (`utils/symbols.py`), so functions, classes and methods get the same treatment (`Class.method`, `Type.Method` for Go receivers). Anything else, or a file that does not parse, uses LangChain's language-aware separators. Each chunk keeps its line range and gets a `File / Symbol` header that is embedded with it. |
 | Indexing | Chunk IDs are deterministic and each file's SHA-256 is stored, so rebuilding only re-embeds changed files and removes deleted ones. Changing the embedding model rebuilds the collection automatically. |
 | Retrieval | Dense search and BM25 (with camelCase / snake_case splitting and light stemming) are fused with Reciprocal Rank Fusion. An optional cross-encoder reorders the top 10. |
-| Agent | In the API's default mode the model calls tools to search, read, list and grep the indexed files (native tool calling on all three providers), then answers citing the passages it opened. |
+| Agent | In the API's default mode the model calls tools to search, read, list and grep the indexed files and to ask the code graph who calls or uses a name (native tool calling on all three providers), then answers citing the passages it opened. |
 | Generation | Retrieved code is wrapped in numbered `<source>` tags, the model is told to treat it as data, cite `[n]`, and say when the context is insufficient. Follow-up questions are rewritten into standalone queries before retrieval. |
 
 ---
@@ -68,10 +68,10 @@ codebase-rag-assistant/
 ├── streamlit/app.py         # Streamlit chat UI
 ├── api/                     # FastAPI service: repos, index jobs, search, streamed chat
 │   └── worker.py            # arq index worker (used when REDIS_URL is set)
-├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep
+├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep, find_references, who_calls
 ├── rag_pipeline/
 │   ├── pipeline.py          # RAGPipeline: index, retrieve, answer
-│   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep
+│   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep, find_references, who_calls
 │   ├── generator.py         # prompts + Hugging Face / Anthropic / Ollama clients
 │   └── main.py              # terminal CLI
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
@@ -171,12 +171,12 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `POST /repos/{id}/index` | Starts a background index job (or returns the one already running) |
 | `GET /jobs/{job_id}` | Job status, stage and progress (`done` of `total`) |
 | `POST /repos/{id}/search` | `{"query": "...", "k": 6}`: ranked passages with file and line numbers |
-| `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
+| `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`, `find_references`, `who_calls`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
 | `GET /repos/{id}/symbols?name=` | Where a function, class or method is defined (`name` can be `Class.method` or just `method`), with exact line ranges |
 | `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
 | `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
 
-By default `/chat` runs the agent: the model works through the codebase with four tools (`search_code`, `read_file`, `list_dir` and `grep`, all limited to the indexed files), so it can follow a call from one file into the next. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
+By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
 
@@ -214,7 +214,7 @@ The API queues each index job in Redis and reads its progress back from there, s
 
 **MCP server (Claude Code, Cursor)**
 
-`mcp_server` exposes the codebase tools over the Model Context Protocol: `index_repo` (a folder path or a public GitHub URL), `index_status`, `search_code`, `read_file`, `list_dir` and `grep`. Every tool takes an optional `repo` (its id, folder path or GitHub URL), needed once more than one repository is indexed. With `RAG_API_URL` set the tools go through that API, so the MCP server, the web app and the CLI share one set of indexes and give the same sources for the same question; without it the server indexes in its own process.
+`mcp_server` exposes the codebase tools over the Model Context Protocol: `index_repo` (a folder path or a public GitHub URL), `index_status`, `search_code`, `read_file`, `list_dir`, `grep`, `find_references` and `who_calls`. Every tool takes an optional `repo` (its id, folder path or GitHub URL), needed once more than one repository is indexed. With `RAG_API_URL` set the tools go through that API, so the MCP server, the web app and the CLI share one set of indexes and give the same sources for the same question; without it the server indexes in its own process.
 
 ```bash
 python -m mcp_server                                # stdio (what Claude Code and Cursor start)
@@ -285,7 +285,7 @@ Results on the sample project (hit@k = an expected file is in the top k; MRR = m
 
 Reranking adds no gain on this small, already well-ranked set and costs a few seconds per question on CPU, so it is opt-in (sidebar toggle or `--rerank`). With the weaker `all-MiniLM-L6-v2` embeddings it lifts hybrid MRR from 0.938 to 0.975, so it is worth enabling for large codebases or lighter embedding models. Extend `golden_set.json` with questions about your own code to tune these choices.
 
-**Answers: agent vs one-shot.** `evaluation/agent_questions.json` holds 10 cross-file questions about this repository and `sample_codebase`, each with the files a good answer must use. The script asks every question in both modes and scores the citations: file recall (how many of those files the answer cites) and citation validity (every `[n]` exists and points at a relevant file).
+**Answers: agent vs one-shot.** `evaluation/agent_questions.json` holds 14 cross-file questions (4 of them who-calls questions whose caller files are checked against the graph in the tests) about this repository and `sample_codebase`, each with the files a good answer must use. The script asks every question in both modes and scores the citations: file recall (how many of those files the answer cites) and citation validity (every `[n]` exists and points at a relevant file).
 
 ```bash
 python evaluation/evaluate_answers.py                       # Ollama, OLLAMA_MODEL or the first pulled model

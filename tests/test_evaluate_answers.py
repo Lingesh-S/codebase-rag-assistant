@@ -1,10 +1,15 @@
 import json
 
+import pytest
+
 from evaluation import evaluate_answers
 from evaluation.evaluate_answers import score
+from graph.store import MemoryGraph
+from loaders.code_loader import load_codebase
 from rag_pipeline.generator import ToolCall, ToolTurn
 from rag_pipeline.pipeline import RAGSettings
 from tests.conftest import FakeEmbeddings, ScriptedLLM
+from utils.graph import extract_graph
 
 
 def test_score_counts_expected_files_and_valid_citations():
@@ -25,7 +30,7 @@ def test_score_of_an_answer_without_citations_is_zero():
 def test_question_set_names_files_that_exist():
     cases = json.loads((evaluate_answers.ROOT / "evaluation" / "agent_questions.json").read_text(encoding="utf-8"))
 
-    assert len(cases) == 10
+    assert len(cases) == 14
     for case in cases:
         folder = evaluate_answers.ROOT / case["repo"]
         for path in case["expected_files"] + case["related_files"]:
@@ -60,3 +65,27 @@ def test_both_modes_run_and_are_scored():
     ]
     assert results["oneshot"]["summary"]["questions"] == 1
     assert results["oneshot"]["rows"][0]["answer"] == "It sums prices [1]."
+
+
+# Caller files checked by hand against the source; the graph must give exactly these, not similar-looking ones.
+WHO_CALLS = {
+    ("build_index", "."): {"api/repos.py", "api/worker.py"},
+    ("ensure_graph", "."): {"api/app.py", "rag_pipeline/agent.py"},
+    ("needs_reorder", "sample_codebase"): {"inventory/service.py"},
+    ("low_stock_report", "sample_codebase"): {"inventory/cli.py"},
+}
+
+
+@pytest.mark.parametrize(("name", "repo"), list(WHO_CALLS))
+def test_who_calls_questions_match_the_graph_exactly(name, repo):
+    graph = MemoryGraph()
+    docs = [d for d in load_codebase(evaluate_answers.ROOT / repo) if d.metadata["language"] != "markdown"]
+    graph.sync([extract_graph(d.metadata["source"], d.page_content, d.metadata["language"]) for d in docs])
+
+    callers = {hit.path for hit in graph.callers(name) if not hit.path.startswith(("tests/", "venv/"))}
+
+    assert callers == WHO_CALLS[(name, repo)]
+    cases = json.loads((evaluate_answers.ROOT / "evaluation" / "agent_questions.json").read_text(encoding="utf-8"))
+    case = next(c for c in cases if c["repo"] == repo and name in c["question"])
+    assert case["kind"] == "who_calls"
+    assert callers <= set(case["expected_files"])
