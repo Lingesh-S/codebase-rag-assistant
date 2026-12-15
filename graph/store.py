@@ -109,6 +109,16 @@ class MemoryGraph:
     def callers(self, name: str) -> list[RefHit]:
         return self.references(name, "call")
 
+    def all_symbols(self) -> list[SymbolHit]:
+        hits = [SymbolHit(g.path, s.name, s.kind, s.start, s.end) for g in self._files.values() for s in g.symbols]
+        return sorted(hits, key=lambda h: (h.path, h.start, h.name))
+
+    def all_references(self) -> list[RefHit]:
+        hits = [
+            RefHit(g.path, r.line, r.from_symbol, r.target, r.kind) for g in self._files.values() for r in g.references
+        ]
+        return sorted(hits, key=lambda h: (h.path, h.line, h.from_symbol))
+
     def counts(self) -> dict[str, int]:
         graphs = self._files.values()
         return {
@@ -184,6 +194,24 @@ class PostgresGraph:
 
     def callers(self, name: str) -> list[RefHit]:
         return self.references(name, "call")
+
+    def all_symbols(self) -> list[SymbolHit]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT path, name, kind, start_line, end_line FROM code_symbols WHERE repo = %s"
+                " ORDER BY path, start_line, name",
+                (self.repo,),
+            ).fetchall()
+        return [SymbolHit(*row) for row in rows]
+
+    def all_references(self) -> list[RefHit]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT path, line, from_symbol, target, kind FROM code_references WHERE repo = %s"
+                " ORDER BY path, line, from_symbol",
+                (self.repo,),
+            ).fetchall()
+        return [RefHit(*row) for row in rows]
 
     def counts(self) -> dict[str, int]:
         with self._connect() as conn:
