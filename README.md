@@ -73,6 +73,7 @@ codebase-rag-assistant/
 │   ├── pipeline.py          # RAGPipeline: index, retrieve, answer
 │   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep, find_references, who_calls
 │   ├── generator.py         # prompts + Hugging Face / Anthropic / Ollama clients
+│   ├── wiki.py              # generated repo wiki: one page per module, diagrams, summaries
 │   └── main.py              # terminal CLI
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
 ├── utils/chunker.py         # AST / tree-sitter / language-aware chunking with line numbers
@@ -174,11 +175,19 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`, `find_references`, `who_calls`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
 | `GET /repos/{id}/symbols?name=` | Where a function, class or method is defined (`name` can be `Class.method` or just `method`), with exact line ranges |
 | `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
+| `POST /repos/{id}/wiki` | Writes the repo's wiki in the background (a job to poll at `/jobs/{id}`); body `{"provider": "ollama", "model": "..."}` is optional |
+| `GET /repos/{id}/wiki` | The wiki's folder and its pages; `GET /repos/{id}/wiki/{page}` returns one page as Markdown |
 | `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
 
 By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
+
+**Repo wiki**
+
+`python -m rag_pipeline.wiki --repo <folder or GitHub URL>` (or `POST /repos/{id}/wiki`) writes one Markdown page per module, meaning each source file that defines something, plus an `index.md`. Every page has a Mermaid diagram of what the module depends on and what uses it, drawn from the code graph; a short summary the LLM writes from the module's code; a table of its definitions; and links to the exact source lines (GitHub blob links for a cloned repo, file links for a folder). The index has a diagram of the whole repo (folders instead of files once there are more than 30 modules). Without a model the pages still list the code and say that no summary was written; a module whose summary fails gets the same note and the rest of the wiki is still written.
+
+The wiki goes to `.repos/wiki/<name>` (set `RAG_WIKI_DIR` or `--out` to change it), outside the indexed repo and outside git. Pick the model with `--provider` and `--model`, or `--provider none` for pages without summaries.
 
 **Code graph (Postgres)**
 
