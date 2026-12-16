@@ -1,0 +1,182 @@
+/* web/src/app/globals.css */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-panel: var(--panel);
+  --color-code: var(--code);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--input);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --radius-lg: 0.5rem;
+  --radius-md: 0.375rem;
+}
+
+/* One cool neutral ground, panes set apart by tone, teal for actions and citations. */
+:root {
+  color-scheme: light dark;
+  --background: oklch(0.99 0.002 220);
+  --foreground: oklch(0.23 0.025 235);
+  --panel: oklch(0.962 0.006 220);
+  --code: oklch(0.99 0.002 220);
+  --muted: oklch(0.928 0.01 220);
+  --muted-foreground: oklch(0.47 0.022 232);
+  --primary: oklch(0.47 0.085 205);
+  --primary-foreground: oklch(0.99 0.004 205);
+  --secondary: oklch(0.91 0.018 210);
+  --secondary-foreground: var(--foreground);
+  --destructive: oklch(0.52 0.19 27);
+  --input: oklch(0.84 0.014 225);
+  --ring: oklch(0.6 0.1 205);
+  --cited: oklch(0.93 0.05 200);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.19 0.014 235);
+    --foreground: oklch(0.93 0.008 220);
+    --panel: oklch(0.225 0.016 235);
+    --code: oklch(0.19 0.014 235);
+    --muted: oklch(0.29 0.018 235);
+    --muted-foreground: oklch(0.73 0.018 225);
+    --primary: oklch(0.77 0.095 200);
+    --primary-foreground: oklch(0.2 0.03 220);
+    --secondary: oklch(0.31 0.028 225);
+    --destructive: oklch(0.72 0.17 25);
+    --input: oklch(0.4 0.02 232);
+    --ring: oklch(0.68 0.1 200);
+    --cited: oklch(0.34 0.055 210);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/60;
+  }
+  body {
+    @apply bg-background font-sans text-[0.9375rem] leading-relaxed text-foreground;
+  }
+  input[type="checkbox"] {
+    accent-color: var(--primary);
+  }
+}
+
+@layer components {
+  .empty {
+    @apply px-6 py-8 text-muted-foreground;
+  }
+
+  .tree-row {
+    @apply flex w-full items-center gap-1 rounded-md py-1 pr-2 text-left text-sm hover:bg-muted focus-visible:outline-2 aria-[current]:bg-secondary;
+  }
+
+  .source-row {
+    @apply flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus-visible:outline-2 disabled:opacity-50;
+  }
+
+  .suggestion {
+    @apply -mx-2 rounded-md px-2 py-1 text-left text-primary hover:bg-muted focus-visible:outline-2;
+  }
+
+  .step {
+    @apply truncate;
+  }
+
+  .cite,
+  .cite-number {
+    @apply inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-secondary px-1 text-xs font-semibold tabular-nums;
+  }
+
+  .cite {
+    @apply mx-0.5 cursor-pointer align-text-bottom hover:bg-primary hover:text-primary-foreground focus-visible:outline-2;
+  }
+
+  .progress {
+    @apply block h-1.5 w-full appearance-none overflow-hidden rounded-full bg-muted;
+  }
+  .progress::-webkit-progress-bar {
+    @apply bg-muted;
+  }
+  .progress::-webkit-progress-value {
+    @apply bg-primary transition-[width] duration-300;
+  }
+  .progress::-moz-progress-bar {
+    @apply bg-primary;
+  }
+
+  .answer {
+    @apply space-y-3 break-words;
+  }
+  .answer a {
+    @apply text-primary underline underline-offset-2;
+  }
+  .answer h1,
+  .answer h2,
+  .answer h3 {
+    @apply text-base font-semibold;
+  }
+  .answer ul {
+    @apply list-disc space-y-1 pl-5;
+  }
+  .answer ol {
+    @apply list-decimal space-y-1 pl-5;
+  }
+  .answer code {
+    @apply rounded bg-muted px-1 font-mono text-[0.85em];
+  }
+  .answer pre {
+    @apply overflow-x-auto rounded-lg bg-muted p-3;
+  }
+  .answer pre code {
+    @apply bg-transparent p-0;
+  }
+  .answer table {
+    @apply block overflow-x-auto text-sm;
+  }
+  .answer th,
+  .answer td {
+    @apply border px-2 py-1 text-left;
+  }
+
+  .code {
+    @apply font-mono text-[0.8125rem] leading-6;
+  }
+  .code li {
+    @apply flex w-max min-w-full pr-4;
+  }
+  .code li::before {
+    content: attr(data-line);
+    @apply sticky left-0 w-14 shrink-0 bg-code pr-4 text-right text-muted-foreground tabular-nums select-none;
+  }
+  .code li[data-cited],
+  .code li[data-cited]::before {
+    background: var(--cited);
+  }
+  .code li[data-cited]::before {
+    @apply font-semibold text-foreground;
+  }
+  .code code {
+    @apply whitespace-pre;
+    tab-size: 4;
+  }
+  .code code span {
+    color: var(--shiki-light);
+  }
+  @media (prefers-color-scheme: dark) {
+    .code code span {
+      color: var(--shiki-dark);
+    }
+  }
+}
