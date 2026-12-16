@@ -19,6 +19,7 @@ from api.jobs import Job, JobRunner, QueueJobRunner, RedisJobStore
 from api.repos import Repo, RepoRegistry
 from api.schemas import ChatIn, RepoIn, SearchIn, WikiIn
 from embeddings.embedder import get_embedding_model
+from loaders.code_loader import read_text
 from rag_pipeline.agent import SEARCH_K, ToolError, agent_events, run_tool
 from rag_pipeline.generator import LLM, available_providers, get_llm
 from rag_pipeline.pipeline import PROJECT_ROOT, RAGPipeline, RAGSettings, Sources, Step, Token
@@ -90,6 +91,11 @@ def tool_result(rag: RAGPipeline, name: str, arguments: dict, k: int) -> dict:
     except ToolError as exc:  # a bad call is the caller's mistake, not a server failure
         raise HTTPException(400, str(exc)) from exc
     return {"label": label, "result": result}
+
+
+def indexed_languages(rag: RAGPipeline) -> dict[str, str]:
+    """Every file the index holds, with its language: the only files a client may browse."""
+    return {c.metadata["source"]: c.metadata.get("language", "text") for c in rag.store.all_chunks()}
 
 
 def job_runner(settings: RAGSettings, max_workers: int) -> JobRunner | QueueJobRunner:
@@ -182,6 +188,22 @@ def create_app(  # noqa: PLR0915 (one function registers every route)
     def search(repo_id: str, body: SearchIn) -> list[dict]:
         chunks = ready_index(repo_id).retrieve(body.query, body.k)
         return [source_dict(n, chunk) for n, chunk in enumerate(chunks, 1)]
+
+    @app.get("/repos/{repo_id}/files")
+    def files(repo_id: str) -> list[dict]:
+        languages = indexed_languages(ready_index(repo_id))
+        return [{"path": path, "language": languages[path]} for path in sorted(languages)]
+
+    @app.get("/repos/{repo_id}/file")
+    def read_file(repo_id: str, path: str) -> dict:
+        """One indexed file in full, so a client can show the lines an answer cites."""
+        rag = ready_index(repo_id)
+        language = indexed_languages(rag).get(path)
+        file = rag.codebase_path / path
+        text = read_text(file) if language is not None and file.is_file() else None
+        if text is None:
+            raise HTTPException(404, f"{path} is not a file in the index")
+        return {"path": path, "language": language, "content": text.replace("\r\n", "\n")}
 
     @app.get("/repos/{repo_id}/symbols")
     def symbols(repo_id: str, name: str) -> list[dict]:
