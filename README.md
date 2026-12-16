@@ -66,6 +66,7 @@ Explore your own project files with natural language queries — understand, deb
 ```bash
 codebase-rag-assistant/
 ├── streamlit/app.py         # Streamlit chat UI
+├── web/                     # Next.js app: file tree, code viewer, streamed chat with citations
 ├── api/                     # FastAPI service: repos, index jobs, search, streamed chat
 │   └── worker.py            # arq index worker (used when REDIS_URL is set)
 ├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep, find_references, who_calls
@@ -252,6 +253,23 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 
 ---
 
+### Next.js app
+
+`web/` is a browser app on the API with a file tree, a code viewer and a chat that shows each step the agent takes. Clicking a citation or a source opens the file with the cited lines highlighted. It needs Node 22 or newer.
+
+```bash
+python -m api                # in one terminal
+cd web
+npm install                  # first time only
+npm run dev                  # http://127.0.0.1:3000
+```
+
+Type a folder path on the API's machine or a public GitHub URL to open a repository. The app forwards requests to the API at `RAG_API_URL` (default `http://127.0.0.1:8000`) and listens on `127.0.0.1` only, because the API can read folders on your machine. `npm run build` then `npm start` serves the production build; `npm run lint`, `npm run typecheck` and `npm test` are the checks CI runs.
+
+The same files are available over HTTP: `GET /repos/{id}/files` lists what the index holds and `GET /repos/{id}/file?path=` returns one of those files.
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Default | Purpose |
@@ -266,7 +284,7 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 | `REDIS_URL` | unset | Set it to send API index jobs to the worker (`python -m api.worker`); needs `RAG_VECTOR_STORE=qdrant` |
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
 | `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
-| `RAG_API_URL` | unset | Makes the web app and the MCP server index and answer through a running API instead of in their own process |
+| `RAG_API_URL` | unset | Makes the Streamlit app and the MCP server index and answer through a running API instead of in their own process; also tells the Next.js app where the API is |
 | `RAG_WARM_UP` | `1` | `0` skips loading the embedding model and the Ollama model at startup |
 | `HF_MODEL`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `OLLAMA_MODEL`, `OLLAMA_HOST` | see `.env.example` | Provider overrides |
 
