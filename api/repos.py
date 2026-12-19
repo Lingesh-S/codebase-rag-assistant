@@ -27,6 +27,11 @@ class Repo:
     stats: IndexStats | None = None
     job: Job | None = None
     pipeline: RAGPipeline | None = None  # the last index that finished; answers keep using it during a rebuild
+    private: bool = False  # a private GitHub repo: only its owner sees it here
+    owner: str | None = None  # the GitHub login that added a private repo
+
+    def visible_to(self, login: str | None) -> bool:
+        return not self.private or (login is not None and login == self.owner)
 
     def to_dict(self) -> dict:
         return {
@@ -37,6 +42,7 @@ class Repo:
             "status": self.status,
             "stats": asdict(self.stats) if self.stats else None,
             "job_id": self.job.id if self.job else None,
+            "private": self.private,
         }
 
 
@@ -53,7 +59,7 @@ def build_index(
     if spec["github"]:
         ref = RepoRef(**spec["github"])
         report(f"Cloning {spec['name']}", 0, 0)
-        folder = clone_or_update(ref, repo_cache)
+        folder = clone_or_update(ref, repo_cache, token=spec.get("token"))
     else:
         folder = Path(spec["folder"])
     embedding = embedding or get_embedding_model(settings.embedding_model)
@@ -87,9 +93,13 @@ class RepoRegistry:
             raise ValueError(f"Folder not found: {path}")
         return self._add(Repo(collection_name_for(str(folder)), folder.name, "folder", str(folder), folder=folder))
 
-    def add_github(self, url: str) -> tuple[Repo, bool]:
+    def add_github(self, url: str, owner: str | None = None) -> tuple[Repo, bool]:
+        """A public repo is shared by everyone; a private one (owner given) gets its own index per user."""
         ref = parse_github_url(url)
-        return self._add(Repo(collection_name_for(f"github:{ref.name}"), ref.name, "github", url, github=ref))
+        if owner is None:
+            return self._add(Repo(collection_name_for(f"github:{ref.name}"), ref.name, "github", url, github=ref))
+        repo_id = collection_name_for(f"github:{owner}:{ref.name}")
+        return self._add(Repo(repo_id, ref.name, "github", url, github=ref, private=True, owner=owner))
 
     def get(self, repo_id: str) -> Repo | None:
         repo = self._repos.get(repo_id)
@@ -100,22 +110,27 @@ class RepoRegistry:
     def all(self) -> list[Repo]:
         return [self.get(repo_id) for repo_id in list(self._repos)]
 
-    def index(self, repo: Repo) -> Job:
-        """Starts an index job for the repo, or returns the one already running."""
+    def index(self, repo: Repo, token: str | None = None) -> Job:
+        """Starts an index job for the repo, or returns the one already running; private repos need a token."""
         with self._lock:
             if repo.job and repo.job.active:
                 return repo.job
             repo.status = "indexing"
             if self.jobs.remote:
-                repo.job = self.jobs.submit(repo.id, self.job_spec(repo))
+                repo.job = self.jobs.submit(repo.id, self.job_spec(repo, token))
             else:
-                repo.job = self.jobs.submit(repo.id, lambda job: self._build(repo, job))
+                repo.job = self.jobs.submit(repo.id, lambda job: self._build(repo, job, token))
             return repo.job
 
-    def job_spec(self, repo: Repo) -> dict:
-        """Everything the worker process needs to index the repo; it must survive a trip through JSON."""
+    def job_spec(self, repo: Repo, token: str | None = None) -> dict:
+        """
+        Everything the worker process needs to index the repo; it must survive a trip through JSON.
+
+        A private repo's token rides along so the worker can clone it. Job records never copy the spec,
+        so the token does not reach GET /jobs or the job store.
+        """
         keys = ("embedding_model", "chunk_size", "chunk_overlap")
-        return {
+        spec = {
             "repo_id": repo.id,
             "name": repo.name,
             "kind": repo.kind,
@@ -123,6 +138,7 @@ class RepoRegistry:
             "github": asdict(repo.github) if repo.github else None,
             "settings": {key: getattr(self.settings, key) for key in keys},
         }
+        return spec | ({"token": token} if token else {})
 
     def _follow(self, repo: Repo) -> None:
         """Picks up the worker's progress, and opens the shared index once its job is done."""
@@ -145,10 +161,11 @@ class RepoRegistry:
             self._repos[repo.id] = repo
             return repo, True
 
-    def _build(self, repo: Repo, job: Job) -> dict:
+    def _build(self, repo: Repo, job: Job, token: str | None = None) -> dict:
         # Runs on a worker thread.
         try:
-            rag, stats = build_index(self.job_spec(repo), self.settings, self.embedding, self.repo_cache, job.report)
+            spec = self.job_spec(repo, token)
+            rag, stats = build_index(spec, self.settings, self.embedding, self.repo_cache, job.report)
         except Exception:
             repo.status = "failed"
             raise
