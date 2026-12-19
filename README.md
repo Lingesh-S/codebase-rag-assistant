@@ -178,11 +178,30 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
 | `POST /repos/{id}/wiki` | Writes the repo's wiki in the background (a job to poll at `/jobs/{id}`); body `{"provider": "ollama", "model": "..."}` is optional |
 | `GET /repos/{id}/wiki` | The wiki's folder and its pages; `GET /repos/{id}/wiki/{page}` returns one page as Markdown |
-| `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
+| `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error`. Add `"thread_id"` to save the question and answer in a thread |
+| `GET /repos/{id}/threads`, `POST /repos/{id}/threads` | The saved threads for this repo (newest first), or a new one (`{"title": ""}` takes the first question as its title) |
+| `GET /threads/{thread_id}`, `DELETE /threads/{thread_id}` | One thread with its messages and the sources each answer cited, or delete it |
+| `GET /auth/me`, `GET /auth/github/login`, `POST /auth/logout` | GitHub sign-in (see below) |
 
 By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
+
+**GitHub sign-in, private repositories and saved threads**
+
+With a GitHub OAuth app configured, the web app shows "Sign in with GitHub". Signed in, you can open private repositories you have access to: the API asks GitHub whether the repository is private, clones it with your token and keeps that index for you alone (other users and signed-out visitors get a 404 for it). Public repositories stay shared. The token lives only in the API's memory for the session (8 hours, or until sign-out or a restart): it is never written to disk, to the clone's `.git/config` or to the logs, and the browser only holds a random session id in an HttpOnly cookie. Git gets the token as an HTTP header through the environment, not on the command line.
+
+To set it up, register an OAuth app at GitHub > Settings > Developer settings > OAuth Apps > New OAuth App, with `http://127.0.0.1:3000` as the homepage URL and `http://127.0.0.1:3000/api/auth/github/callback` as the authorization callback URL (the Next.js app forwards it to the API). Then generate a client secret and set:
+
+```bash
+# GITHUB_CLIENT_ID=...
+# GITHUB_CLIENT_SECRET=...
+# GITHUB_REDIRECT_URI=http://127.0.0.1:3000/api/auth/github/callback   # the default; change it for another host
+```
+
+The app asks for the `repo` and `read:user` scopes: GitHub OAuth apps have no read-only scope for private repositories.
+
+Chats in the web app are saved as threads per repository and can be reopened from the picker above the chat, answers and citations included. Threads belong to the signed-in user; with sign-in not configured they belong to the single local user. They are kept in Postgres when `RAG_DATABASE_URL` is set (tables `chat_threads` and `chat_messages`, created on start) and in memory otherwise.
 
 **Repo wiki**
 
@@ -285,6 +304,8 @@ The same files are available over HTTP: `GET /repos/{id}/files` lists what the i
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
 | `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
 | `RAG_API_URL` | unset | Makes the Streamlit app and the MCP server index and answer through a running API instead of in their own process; also tells the Next.js app where the API is |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | Turn on GitHub sign-in and private repositories (see above) |
+| `GITHUB_REDIRECT_URI` | `http://127.0.0.1:3000/api/auth/github/callback` | The callback URL registered with the OAuth app; cookies are marked Secure when it is `https` |
 | `RAG_WARM_UP` | `1` | `0` skips loading the embedding model and the Ollama model at startup |
 | `HF_MODEL`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `OLLAMA_MODEL`, `OLLAMA_HOST` | see `.env.example` | Provider overrides |
 
