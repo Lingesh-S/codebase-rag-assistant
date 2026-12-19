@@ -380,3 +380,35 @@ def test_chat_rejects_unknown_modes(client, codebase):
     repo_id = indexed(client, codebase)
 
     assert client.post(f"/repos/{repo_id}/chat", json={"question": "x", "mode": "magic"}).status_code == 422
+
+
+def test_symbols_endpoint_finds_definitions(client, codebase):
+    repo_id = indexed(client, codebase)
+
+    response = client.get(f"/repos/{repo_id}/symbols", params={"name": "add_item"})
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"path": "app/cart.py", "name": "ShoppingCart.add_item", "kind": "method", "start_line": 7, "end_line": 8}
+    ]
+    assert client.get(f"/repos/{repo_id}/symbols", params={"name": "nothing_here"}).json() == []
+
+
+def test_callers_endpoint_lists_where_a_name_is_called(client, codebase):
+    repo_id = indexed(client, codebase)
+
+    response = client.get(f"/repos/{repo_id}/symbols/append/callers")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"path": "app/cart.py", "line": 8, "from_symbol": "ShoppingCart.add_item", "target": "append", "kind": "call"}
+    ]
+
+
+def test_graph_endpoints_need_an_indexed_repo(client, codebase):
+    repo_id = register(client, codebase)
+
+    assert client.get(f"/repos/{repo_id}/symbols", params={"name": "x"}).status_code == 409
+    assert client.get(f"/repos/{repo_id}/symbols/x/callers").status_code == 409
+    assert client.get("/repos/nope/symbols/x/callers").status_code == 404
+    assert client.get(f"/repos/{repo_id}/symbols").status_code == 422

@@ -122,7 +122,8 @@ class RagClient:
         body = {"question": question, "history": history or [], **options}
         self.last_done = None
         # A local model can think for minutes between events, so only the connection has a time limit.
-        timeout = httpx.Timeout(self.timeout, read=None)
+        # A (connect, read, write, pool) tuple works with httpx and with the TestClient of newer FastAPI (httpx2).
+        timeout = (self.timeout, None, self.timeout, self.timeout)
         with self.http.stream("POST", f"/repos/{repo_id}/chat", json=body, timeout=timeout) as response:
             if response.is_error:
                 response.read()

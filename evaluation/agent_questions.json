@@ -58,5 +58,33 @@
     "question": "Where does the command line tool get its data file path and currency from, and which code uses each of them?",
     "expected_files": ["inventory/cli.py", "config.json"],
     "related_files": ["inventory/storage.py", "inventory/service.py"]
+  },
+  {
+    "repo": ".",
+    "question": "Which files call build_index, and where is it defined?",
+    "kind": "who_calls",
+    "expected_files": ["api/repos.py", "api/worker.py"],
+    "related_files": ["rag_pipeline/pipeline.py"]
+  },
+  {
+    "repo": ".",
+    "question": "Where is ensure_graph called, and which class defines it?",
+    "kind": "who_calls",
+    "expected_files": ["api/app.py", "rag_pipeline/agent.py", "rag_pipeline/pipeline.py"],
+    "related_files": ["graph/store.py"]
+  },
+  {
+    "repo": "sample_codebase",
+    "question": "What calls needs_reorder, and where is it defined?",
+    "kind": "who_calls",
+    "expected_files": ["inventory/service.py", "inventory/models.py"],
+    "related_files": ["inventory/cli.py"]
+  },
+  {
+    "repo": "sample_codebase",
+    "question": "Who calls low_stock_report, and which function in the service does the work?",
+    "kind": "who_calls",
+    "expected_files": ["inventory/cli.py", "inventory/service.py"],
+    "related_files": ["inventory/models.py"]
   }
 ]

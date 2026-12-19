@@ -8,19 +8,21 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import Body, FastAPI, HTTPException, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
 
-from api.jobs import JobRunner, QueueJobRunner, RedisJobStore
+from api.jobs import Job, JobRunner, QueueJobRunner, RedisJobStore
 from api.repos import Repo, RepoRegistry
-from api.schemas import ChatIn, RepoIn, SearchIn
+from api.schemas import ChatIn, RepoIn, SearchIn, WikiIn
 from embeddings.embedder import get_embedding_model
 from rag_pipeline.agent import SEARCH_K, ToolError, agent_events, run_tool
 from rag_pipeline.generator import LLM, available_providers, get_llm
 from rag_pipeline.pipeline import PROJECT_ROOT, RAGPipeline, RAGSettings, Sources, Step, Token
+from rag_pipeline.wiki import build_wiki, github_base, wiki_dir
 from utils.chunker import chunk_body
 from vectorstore.vector_store import StoredChunk
 
@@ -103,7 +105,7 @@ def job_runner(settings: RAGSettings, max_workers: int) -> JobRunner | QueueJobR
     return QueueJobRunner(RedisJobStore(redis.Redis.from_url(redis_url)), ArqQueue(redis_url))
 
 
-def create_app(
+def create_app(  # noqa: PLR0915 (one function registers every route)
     settings: RAGSettings | None = None,
     embedding=None,
     llm_factory: Callable[[str | None, str | None], LLM | None] = default_llm,
@@ -115,6 +117,7 @@ def create_app(
     settings = settings or RAGSettings()
     jobs = jobs or job_runner(settings, max_workers)
     repos = RepoRegistry(settings, jobs, embedding, repo_cache)
+    wiki_jobs = JobRunner(1)  # wikis are written by this process: the model that summarises runs here
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -125,6 +128,7 @@ def create_app(
             app.state.warm_thread.start()
         yield
         jobs.shutdown()
+        wiki_jobs.shutdown()
 
     app = FastAPI(title="Codebase RAG Assistant", version="0.2.0", lifespan=lifespan)
 
@@ -169,7 +173,7 @@ def create_app(
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict:
-        job = jobs.get(job_id)
+        job = jobs.get(job_id) or wiki_jobs.get(job_id)
         if job is None:
             raise HTTPException(404, f"No job with id {job_id}")
         return job.to_dict()
@@ -179,9 +183,60 @@ def create_app(
         chunks = ready_index(repo_id).retrieve(body.query, body.k)
         return [source_dict(n, chunk) for n, chunk in enumerate(chunks, 1)]
 
+    @app.get("/repos/{repo_id}/symbols")
+    def symbols(repo_id: str, name: str) -> list[dict]:
+        """Where a function, class or method is defined; `name` may be qualified (Class.method) or plain."""
+        hits = ready_index(repo_id).ensure_graph().find_symbols(name)
+        return [
+            {"path": h.path, "name": h.name, "kind": h.kind, "start_line": h.start, "end_line": h.end} for h in hits
+        ]
+
+    @app.get("/repos/{repo_id}/symbols/{name}/callers")
+    def callers(repo_id: str, name: str) -> list[dict]:
+        """Every call of a name in the repo, with the file, line and the definition the call sits in."""
+        return [asdict(hit) for hit in ready_index(repo_id).ensure_graph().callers(name)]
+
+    @app.post("/repos/{repo_id}/wiki", status_code=202)
+    def start_wiki(repo_id: str, body: WikiIn) -> dict:
+        """Writes the repo's wiki in the background: one Markdown page per module with a diagram and summary."""
+        repo, rag = find_repo(repo_id), ready_index(repo_id)
+        try:
+            llm = llm_factory(body.provider, body.model)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        source_base = github_base(repo.github) if repo.github else None
+
+        def write_wiki(job: Job) -> dict:
+            result = build_wiki(
+                rag.ensure_graph(), rag.codebase_path, wiki_dir(repo.id, repo_cache), llm, source_base, job.report
+            )
+            return {"pages": len(result.pages), "failed": result.failed}
+
+        return wiki_jobs.submit(repo.id, write_wiki).to_dict()
+
+    @app.get("/repos/{repo_id}/wiki")
+    def list_wiki(repo_id: str) -> dict:
+        find_repo(repo_id)
+        folder = wiki_dir(repo_id, repo_cache)
+        if not (folder / "index.md").is_file():
+            raise HTTPException(404, "No wiki yet: POST /repos/{id}/wiki writes one")
+        pages = ["index.md", *sorted(p.relative_to(folder).as_posix() for p in (folder / "modules").rglob("*.md"))]
+        return {"folder": str(folder), "pages": pages}
+
+    @app.get("/repos/{repo_id}/wiki/{page:path}")
+    def read_wiki_page(repo_id: str, page: str) -> Response:
+        find_repo(repo_id)
+        folder = wiki_dir(repo_id, repo_cache).resolve()
+        target = (folder / page).resolve()
+        if not target.is_relative_to(folder) or target.suffix != ".md":
+            raise HTTPException(400, "Only wiki pages can be read here")
+        if not target.is_file():
+            raise HTTPException(404, f"No wiki page {page}")
+        return Response(target.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
+
     @app.post("/repos/{repo_id}/tools/{name}")
     def tool(repo_id: str, name: str, arguments: Annotated[dict | None, Body()] = None, k: int = SEARCH_K) -> dict:
-        """Runs one of the agent's tools (search_code, read_file, list_dir, grep) for MCP and other clients."""
+        """Runs one of the agent's tools (search_code, read_file, list_dir, grep, find_references, who_calls)."""
         return tool_result(ready_index(repo_id), name, arguments or {}, k)
 
     @app.post("/repos/{repo_id}/chat", responses={200: {"content": {"text/event-stream": {}}}})

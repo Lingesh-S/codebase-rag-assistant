@@ -52,10 +52,10 @@ Explore your own project files with natural language queries — understand, deb
 | Stage | What it does |
 |---|---|
 | Loading | Walks the folder, skips `.git`, virtualenvs, `node_modules`, build output, lock files, binaries and secret files (`.env*`, `secrets.*`, `credentials.*`). |
-| Chunking | Python is parsed with `ast` so each function, class or method stays whole; large classes are split per method (`Class.method`). Other languages use LangChain's language-aware separators. Each chunk keeps its line range and gets a `File / Symbol` header that is embedded with it. |
+| Chunking | Python is parsed with `ast` so each function, class or method stays whole; large classes are split per method (`Class.method`). JavaScript, TypeScript and TSX, Java, Go, Rust, C, C++, C#, Ruby, PHP and Kotlin are parsed with tree-sitter (`utils/symbols.py`), so functions, classes and methods get the same treatment (`Class.method`, `Type.Method` for Go receivers). Anything else, or a file that does not parse, uses LangChain's language-aware separators. Each chunk keeps its line range and gets a `File / Symbol` header that is embedded with it. |
 | Indexing | Chunk IDs are deterministic and each file's SHA-256 is stored, so rebuilding only re-embeds changed files and removes deleted ones. Changing the embedding model rebuilds the collection automatically. |
 | Retrieval | Dense search and BM25 (with camelCase / snake_case splitting and light stemming) are fused with Reciprocal Rank Fusion. An optional cross-encoder reorders the top 10. |
-| Agent | In the API's default mode the model calls tools to search, read, list and grep the indexed files (native tool calling on all three providers), then answers citing the passages it opened. |
+| Agent | In the API's default mode the model calls tools to search, read, list and grep the indexed files and to ask the code graph who calls or uses a name (native tool calling on all three providers), then answers citing the passages it opened. |
 | Generation | Retrieved code is wrapped in numbered `<source>` tags, the model is told to treat it as data, cite `[n]`, and say when the context is insufficient. Follow-up questions are rewritten into standalone queries before retrieval. |
 
 ---
@@ -68,14 +68,18 @@ codebase-rag-assistant/
 ├── streamlit/app.py         # Streamlit chat UI
 ├── api/                     # FastAPI service: repos, index jobs, search, streamed chat
 │   └── worker.py            # arq index worker (used when REDIS_URL is set)
-├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep
+├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep, find_references, who_calls
 ├── rag_pipeline/
 │   ├── pipeline.py          # RAGPipeline: index, retrieve, answer
-│   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep
+│   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep, find_references, who_calls
 │   ├── generator.py         # prompts + Hugging Face / Anthropic / Ollama clients
+│   ├── wiki.py              # generated repo wiki: one page per module, diagrams, summaries
 │   └── main.py              # terminal CLI
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
-├── utils/chunker.py         # AST / language-aware chunking with line numbers
+├── utils/chunker.py         # AST / tree-sitter / language-aware chunking with line numbers
+├── utils/symbols.py         # definitions per file (names, kinds, line ranges) via tree-sitter
+├── utils/graph.py           # definitions and references (calls, imports) of one file
+├── graph/store.py           # code graph: in memory, or in Postgres when RAG_DATABASE_URL is set
 ├── embeddings/embedder.py   # fastembed embedding model + cross-encoder reranker
 ├── vectorstore/vector_store.py  # Chroma collection with incremental sync
 ├── vectorstore/qdrant_store.py  # Qdrant collection: dense + sparse vectors, hybrid query
@@ -83,7 +87,7 @@ codebase-rag-assistant/
 ├── evaluation/              # labelled questions, retrieval benchmark, agent vs one-shot answer eval
 ├── tests/                   # pytest suite
 ├── sample_codebase/         # demo project used by the app, tests and evaluation
-├── docker-compose.dev.yml   # Qdrant and Redis for local development
+├── docker-compose.dev.yml   # Qdrant, Redis and Postgres for local development
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -168,19 +172,42 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `POST /repos/{id}/index` | Starts a background index job (or returns the one already running) |
 | `GET /jobs/{job_id}` | Job status, stage and progress (`done` of `total`) |
 | `POST /repos/{id}/search` | `{"query": "...", "k": 6}`: ranked passages with file and line numbers |
-| `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
+| `POST /repos/{id}/tools/{name}` | Runs one agent tool (`search_code`, `read_file`, `list_dir`, `grep`, `find_references`, `who_calls`) with its arguments as the JSON body; `?k=` sets the passages for `search_code` |
+| `GET /repos/{id}/symbols?name=` | Where a function, class or method is defined (`name` can be `Class.method` or just `method`), with exact line ranges |
+| `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
+| `POST /repos/{id}/wiki` | Writes the repo's wiki in the background (a job to poll at `/jobs/{id}`); body `{"provider": "ollama", "model": "..."}` is optional |
+| `GET /repos/{id}/wiki` | The wiki's folder and its pages; `GET /repos/{id}/wiki/{page}` returns one page as Markdown |
 | `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
 
-By default `/chat` runs the agent: the model works through the codebase with four tools (`search_code`, `read_file`, `list_dir` and `grep`, all limited to the indexed files), so it can follow a call from one file into the next. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
+By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
+
+**Repo wiki**
+
+`python -m rag_pipeline.wiki --repo <folder or GitHub URL>` (or `POST /repos/{id}/wiki`) writes one Markdown page per module, meaning each source file that defines something, plus an `index.md`. Every page has a Mermaid diagram of what the module depends on and what uses it, drawn from the code graph; a short summary the LLM writes from the module's code; a table of its definitions; and links to the exact source lines (GitHub blob links for a cloned repo, file links for a folder). The index has a diagram of the whole repo (folders instead of files once there are more than 30 modules). Without a model the pages still list the code and say that no summary was written; a module whose summary fails gets the same note and the rest of the wiki is still written.
+
+The wiki goes to `.repos/wiki/<name>` (set `RAG_WIKI_DIR` or `--out` to change it), outside the indexed repo and outside git. Pick the model with `--provider` and `--model`, or `--provider none` for pages without summaries.
+
+**Code graph (Postgres)**
+
+Indexing also records where every function, class and method is defined and what each file calls and imports (Python with `ast`, 11 other languages with tree-sitter). The two graph endpoints above answer "where is X defined" and "who calls X" from that record instead of by text similarity. Names are matched by their last part, so `total` and `Cart.total` both find calls of a method called `total` (and `json.load` counts as a call of `load`).
+
+The graph lives in memory by default. To keep it in Postgres, shared by the API and the worker and updated only for the files that changed:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d postgres
+# RAG_DATABASE_URL=postgresql://rag:rag@127.0.0.1:5432/rag
+```
+
+The Postgres tests run when a database answers at `RAG_TEST_DATABASE_URL` (the same address by default) and are skipped otherwise.
 
 **Index worker (Qdrant + Redis)**
 
 By default index jobs run on threads inside the API and the index is a local Chroma folder. For large repositories, run indexing in a separate worker process instead. Chroma cannot take writes from two processes, so this mode uses Qdrant:
 
 ```bash
-docker compose -f docker-compose.dev.yml up -d   # Qdrant on 127.0.0.1:6333, Redis on 127.0.0.1:6379
+docker compose -f docker-compose.dev.yml up -d   # Qdrant on 127.0.0.1:6333, Redis on 127.0.0.1:6379, Postgres on 127.0.0.1:5432
 ```
 
 Then set these in `.env` (or the shell) and start both processes:
@@ -196,7 +223,7 @@ The API queues each index job in Redis and reads its progress back from there, s
 
 **MCP server (Claude Code, Cursor)**
 
-`mcp_server` exposes the codebase tools over the Model Context Protocol: `index_repo` (a folder path or a public GitHub URL), `index_status`, `search_code`, `read_file`, `list_dir` and `grep`. Every tool takes an optional `repo` (its id, folder path or GitHub URL), needed once more than one repository is indexed. With `RAG_API_URL` set the tools go through that API, so the MCP server, the web app and the CLI share one set of indexes and give the same sources for the same question; without it the server indexes in its own process.
+`mcp_server` exposes the codebase tools over the Model Context Protocol: `index_repo` (a folder path or a public GitHub URL), `index_status`, `search_code`, `read_file`, `list_dir`, `grep`, `find_references` and `who_calls`. Every tool takes an optional `repo` (its id, folder path or GitHub URL), needed once more than one repository is indexed. With `RAG_API_URL` set the tools go through that API, so the MCP server, the web app and the CLI share one set of indexes and give the same sources for the same question; without it the server indexes in its own process.
 
 ```bash
 python -m mcp_server                                # stdio (what Claude Code and Cursor start)
@@ -235,6 +262,7 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 | `RAG_PERSIST_DIR` | `chroma_db` | Where the Chroma index is stored |
 | `RAG_VECTOR_STORE` | `chroma` | `chroma` (local folder, no server) or `qdrant` (shared server, hybrid search inside Qdrant) |
 | `QDRANT_URL` | `http://127.0.0.1:6333` | Qdrant server used when `RAG_VECTOR_STORE=qdrant` |
+| `RAG_DATABASE_URL` | unset | Postgres address for the code graph (`postgresql://rag:rag@127.0.0.1:5432/rag` with the dev compose file); unset keeps the graph in memory |
 | `REDIS_URL` | unset | Set it to send API index jobs to the worker (`python -m api.worker`); needs `RAG_VECTOR_STORE=qdrant` |
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
 | `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
@@ -266,7 +294,7 @@ Results on the sample project (hit@k = an expected file is in the top k; MRR = m
 
 Reranking adds no gain on this small, already well-ranked set and costs a few seconds per question on CPU, so it is opt-in (sidebar toggle or `--rerank`). With the weaker `all-MiniLM-L6-v2` embeddings it lifts hybrid MRR from 0.938 to 0.975, so it is worth enabling for large codebases or lighter embedding models. Extend `golden_set.json` with questions about your own code to tune these choices.
 
-**Answers: agent vs one-shot.** `evaluation/agent_questions.json` holds 10 cross-file questions about this repository and `sample_codebase`, each with the files a good answer must use. The script asks every question in both modes and scores the citations: file recall (how many of those files the answer cites) and citation validity (every `[n]` exists and points at a relevant file).
+**Answers: agent vs one-shot.** `evaluation/agent_questions.json` holds 14 cross-file questions (4 of them who-calls questions whose caller files are checked against the graph in the tests) about this repository and `sample_codebase`, each with the files a good answer must use. The script asks every question in both modes and scores the citations: file recall (how many of those files the answer cites) and citation validity (every `[n]` exists and points at a relevant file).
 
 ```bash
 python evaluation/evaluate_answers.py                       # Ollama, OLLAMA_MODEL or the first pulled model

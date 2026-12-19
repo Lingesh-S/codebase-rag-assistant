@@ -39,3 +39,8 @@ class ChatIn(BaseModel):
 class SearchIn(BaseModel):
     query: str = Field(min_length=1)
     k: int = Field(6, ge=1, le=20)
+
+
+class WikiIn(BaseModel):
+    provider: Provider | None = Field(None, description="Omit to use the first provider configured on the server")
+    model: str | None = None

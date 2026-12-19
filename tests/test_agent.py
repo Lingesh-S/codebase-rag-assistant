@@ -1,6 +1,6 @@
 import pytest
 
-from rag_pipeline.agent import MAX_TOOL_CALLS, Agent, CodebaseTools, renumber_citations
+from rag_pipeline.agent import MAX_TOOL_CALLS, Agent, CodebaseTools, ToolError, renumber_citations
 from rag_pipeline.generator import ToolCall, ToolTurn
 from rag_pipeline.pipeline import Sources, Step, Token
 from tests.conftest import FakeLLM, ScriptedLLM, write
@@ -44,7 +44,7 @@ def test_agent_searches_then_answers_with_the_passages_it_cited(rag):
     result = tool_results(llm)[0]["content"]
     assert result.startswith("[1] app/auth.py lines ")
     assert "def hash_password" in result
-    assert llm.tool_requests[0]["tools"] == ["search_code", "read_file", "list_dir", "grep"]
+    assert llm.tool_requests[0]["tools"][:4] == ["search_code", "read_file", "list_dir", "grep"]
 
 
 def test_citations_are_renumbered_to_the_sources_actually_cited(rag):
@@ -261,3 +261,121 @@ def test_renumber_citations_keeps_first_use_order():
 
     assert text == "See [1] and [2], again [1][?]."
     assert [p.id for p in used] == ["3", "1"]
+
+
+# ---- Graph tools ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def graph_rag(make_rag, tmp_path):
+    root = tmp_path / "calls"
+    write(
+        root,
+        "shop/pricing.py",
+        """
+        def apply_discount(price, rate):
+            return price * (1 - rate)
+    """,
+    )
+    write(
+        root,
+        "shop/checkout.py",
+        """
+        from shop.pricing import apply_discount
+
+
+        def checkout(cart):
+            total = sum(cart)
+            return apply_discount(total, 0.1)
+
+
+        def preview(cart):
+            return apply_discount(sum(cart), 0)
+    """,
+    )
+    write(
+        root,
+        "shop/report.py",
+        """
+        from shop.checkout import checkout
+
+
+        def monthly(carts):
+            return [checkout(c) for c in carts]
+    """,
+    )
+    pipeline = make_rag(root)
+    pipeline.build_knowledge_base()
+    return pipeline
+
+
+def test_who_calls_lists_every_caller_as_a_numbered_passage(graph_rag):
+    llm = ScriptedLLM(
+        [
+            ToolTurn("", [ToolCall("call_1", "who_calls", {"name": "apply_discount"})]),
+            ToolTurn("Two callers [1][2].", []),
+        ]
+    )
+
+    steps, sources, answer = run(graph_rag, llm, "Who calls apply_discount?")
+
+    assert steps == ["Finding callers of apply_discount"]
+    result = tool_results(llm)[0]["content"]
+    assert result.splitlines()[0] == "2 calls of apply_discount:"
+    assert "[1] shop/checkout.py line 6, in checkout" in result
+    assert "[2] shop/checkout.py line 10, in preview" in result
+    assert "6|     return apply_discount(total, 0.1)" in result
+    assert sources.chunks[0].metadata["source"] == "shop/checkout.py"
+    assert answer == "Two callers [1][2]."
+
+
+def test_find_references_shows_definitions_imports_and_calls(graph_rag):
+    tools = CodebaseTools(graph_rag)
+
+    label, result = tools.find_references("apply_discount")
+
+    assert label == "Finding references to apply_discount"
+    lines = result.splitlines()
+    assert lines[0] == "Defined in:"
+    assert "[1] shop/pricing.py lines 1-2: function apply_discount" in result
+    assert "import" in result and "call" in result
+    assert result.count("shop/checkout.py line") == 3  # the import and two calls
+
+
+def test_who_calls_follows_a_chain_across_files(graph_rag):
+    tools = CodebaseTools(graph_rag)
+
+    _, first = tools.who_calls("apply_discount")
+    _, second = tools.who_calls("checkout")
+
+    assert "in checkout" in first
+    assert "[3] shop/report.py line 5, in monthly" in second  # numbering continues across calls
+
+
+def test_who_calls_reports_a_name_nothing_calls(graph_rag):
+    _, result = CodebaseTools(graph_rag).who_calls("monthly")
+
+    assert result == "No calls of monthly were found. It may be an entry point; try grep for its name."
+
+
+def test_graph_tools_accept_a_qualified_name_and_reject_empty(graph_rag):
+    tools = CodebaseTools(graph_rag)
+
+    assert "2 calls of pricing.apply_discount" in tools.who_calls("pricing.apply_discount")[1]
+    with pytest.raises(ToolError):
+        tools.execute(call("who_calls"))
+
+
+def test_the_agent_offers_the_graph_tools(rag):
+    llm = ScriptedLLM([ToolTurn("Fine.", [])])
+
+    list(Agent(rag, llm).answer_events("who calls hash_password?"))
+
+    assert llm.tool_requests[0]["tools"] == [
+        "search_code",
+        "read_file",
+        "list_dir",
+        "grep",
+        "find_references",
+        "who_calls",
+    ]
