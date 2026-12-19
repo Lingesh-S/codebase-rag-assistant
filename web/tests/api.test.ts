@@ -32,7 +32,7 @@ describe("parseSse", () => {
 describe("request", () => {
   it("raises the API's detail message", async () => {
     vi.stubGlobal("fetch", async () => new Response('{"detail":"Folder not found: x"}', { status: 400 }));
-    await expect(request("/repos")).rejects.toThrow(new ApiError("Folder not found: x"));
+    await expect(request("/repos")).rejects.toThrow(new ApiError("Folder not found: x", 400));
     vi.unstubAllGlobals();
   });
 });

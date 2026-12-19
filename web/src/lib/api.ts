@@ -9,7 +9,15 @@ export type Repo = {
   status: "not_indexed" | "indexing" | "ready" | "failed";
   stats: Record<string, number> | null;
   job_id: string | null;
+  private?: boolean;
 };
+
+export type User = { login: string; name: string | null; avatar_url: string };
+export type Me = { configured: boolean; user: User | null };
+
+export type ThreadSummary = { id: string; title: string; message_count: number; updated_at: string };
+export type SavedMessage = { role: "user" | "assistant"; content: string; sources: Source[] };
+export type Thread = { id: string; title: string; messages: SavedMessage[] };
 
 export type Job = {
   id: string;
@@ -44,6 +52,7 @@ export type ChatRequest = {
   question: string;
   history: { role: "user" | "assistant"; content: string }[];
   mode: "agent" | "oneshot";
+  thread_id?: string;
 };
 
 export type ChatEvent =
@@ -53,14 +62,21 @@ export type ChatEvent =
   | { event: "done"; data: { provider: string; model: string | null } }
   | { event: "error"; data: { message: string } };
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
 
 async function failure(response: Response): Promise<ApiError> {
   const detail = await response
     .json()
     .then((body) => body.detail)
     .catch(() => null);
-  return new ApiError(typeof detail === "string" ? detail : `The request failed (HTTP ${response.status})`);
+  return new ApiError(typeof detail === "string" ? detail : `The request failed (HTTP ${response.status})`, response.status);
 }
 
 export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {
@@ -70,6 +86,7 @@ export async function request<T>(path: string, body?: unknown, method?: string):
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) throw await failure(response);
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 

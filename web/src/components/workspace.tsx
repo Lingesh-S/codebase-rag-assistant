@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Account } from "@/components/account";
 import { Chat } from "@/components/chat";
 import { CodeViewer, type Target } from "@/components/code-viewer";
 import { FileTree } from "@/components/file-tree";
@@ -116,11 +117,14 @@ export function Workspace() {
   if (!open) {
     return (
       <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-6 px-6 py-12">
+        <div className="fixed top-3 right-4">
+          <Account />
+        </div>
         <div className="space-y-3">
           <h1 className="text-4xl font-semibold tracking-tight text-balance">Ask your codebase</h1>
           <p className="text-muted-foreground">
-            Open a folder on this machine or a public GitHub repository. Every answer points to the exact lines it came
-            from.
+            Open a folder on this machine or a GitHub repository (private ones after you sign in). Every answer points to
+            the exact lines it came from.
           </p>
         </div>
         {picker}
@@ -133,6 +137,7 @@ export function Workspace() {
                 <li key={repo.id}>
                   <button type="button" className="source-row py-2" disabled={Boolean(progress)} onClick={() => void show(repo)}>
                     <span className="shrink-0 font-medium">{repo.name}</span>
+                    {repo.private ? <span className="shrink-0 text-xs text-muted-foreground">private</span> : null}
                     <span className="truncate text-muted-foreground">{repo.location}</span>
                   </button>
                 </li>
@@ -157,7 +162,8 @@ export function Workspace() {
           {open.repo.name}
         </h1>
         <p className="text-sm text-muted-foreground">{open.files.length} files</p>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex items-center gap-2">
+          <Account />
           <Button variant="ghost" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
             Reindex
           </Button>

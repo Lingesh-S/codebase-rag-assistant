@@ -30,8 +30,21 @@ const answer = [
   'event: done\ndata: {"provider":"ollama","model":"m"}',
 ].join("\n\n");
 
-function fakeApi(chat: string) {
+type Calls = { url: string; init?: RequestInit }[];
+
+function fakeApi(chat: string, extra: (url: string, init?: RequestInit) => Response | undefined = () => undefined, calls: Calls = []) {
+  let created = "";
   return vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    const handled = extra(url, init);
+    if (handled) return handled;
+    if (url === "/api/auth/me") return Response.json({ configured: false, user: null });
+    if (url === "/api/repos/r1/threads" && init?.method !== "POST")
+      return Response.json(created ? [{ id: "t-new", title: created, message_count: 2, updated_at: "" }] : []);
+    if (url === "/api/repos/r1/threads") {
+      created = "How are passwords hashed?"; // what the API titles it once the first question is saved
+      return Response.json({ id: "t-new", title: "", messages: [] }, { status: 201 });
+    }
     if (url === "/api/repos" && init?.method === "GET") return Response.json([]);
     if (url === "/api/repos") return Response.json(repo);
     if (url === "/api/repos/r1/index") return Response.json({ id: "j1", status: "done", error: null });
@@ -70,5 +83,78 @@ describe("Workspace", () => {
     ask("Anything?");
     expect((await screen.findByRole("alert")).textContent).toContain("model crashed");
     expect((screen.getByLabelText("Question") as HTMLTextAreaElement).disabled).toBe(false);
+  });
+});
+
+const saved = {
+  id: "t1",
+  title: "How are passwords hashed?",
+  messages: [
+    { role: "user", content: "How are passwords hashed?", sources: [] },
+    {
+      role: "assistant",
+      content: "With PBKDF2 [1].",
+      sources: [{ n: 1, source: "pkg/auth.py", start_line: 2, end_line: 2, symbol: "", language: "python", code: "" }],
+    },
+  ],
+};
+
+describe("Sign-in and saved threads", () => {
+  it("offers GitHub sign-in when the API has it configured", async () => {
+    vi.stubGlobal("fetch", fakeApi(answer, (url) => (url === "/api/auth/me" ? Response.json({ configured: true, user: null }) : undefined)));
+    render(<Workspace />);
+    const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(link.getAttribute("href")).toBe("/api/auth/github/login?next=%2F");
+  });
+
+  it("shows who is signed in and signs out", async () => {
+    const calls: Calls = [];
+    const user = { login: "octo", name: "Octo Cat", avatar_url: "" };
+    vi.stubGlobal("fetch", fakeApi(answer, (url) => (url === "/api/auth/me" ? Response.json({ configured: true, user }) : undefined), calls));
+    render(<Workspace />);
+    expect(await screen.findByText("octo")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/auth/logout" && c.init?.method === "POST")).toBe(true));
+  });
+
+  it("saves a new conversation as a thread", async () => {
+    const calls: Calls = [];
+    vi.stubGlobal("fetch", fakeApi(answer, () => undefined, calls));
+    await openRepo();
+    ask("How are passwords hashed?");
+    await screen.findByText(/PBKDF2 is used/);
+    const chat = calls.find((c) => c.url === "/api/repos/r1/chat");
+    expect(JSON.parse(String(chat?.init?.body)).thread_id).toBe("t-new");
+    expect((screen.getByLabelText("Saved threads") as HTMLSelectElement).selectedOptions[0].textContent).toBe(
+      "How are passwords hashed?",
+    );
+  });
+
+  it("reopens a saved thread with its answers and citations", async () => {
+    const extra = (url: string, init?: RequestInit) => {
+      if (url === "/api/repos/r1/threads" && init?.method !== "POST")
+        return Response.json([{ id: "t1", title: saved.title, message_count: 2, updated_at: "2026-12-19T10:00:00+00:00" }]);
+      if (url === "/api/threads/t1") return Response.json(saved);
+      return undefined;
+    };
+    vi.stubGlobal("fetch", fakeApi(answer, extra));
+    await openRepo();
+    fireEvent.change(await screen.findByLabelText("Saved threads"), { target: { value: "t1" } });
+    expect(await screen.findByText(/With PBKDF2/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Source 1: pkg/auth.py lines 2 to 2" }));
+    await waitFor(() => expect(document.querySelector("[data-cited]")?.textContent).toBe("b"));
+  });
+
+  it("keeps chatting without saving when threads need sign-in", async () => {
+    const calls: Calls = [];
+    const extra = (url: string) =>
+      url === "/api/repos/r1/threads" ? Response.json({ detail: "Sign in with GitHub to save threads" }, { status: 401 }) : undefined;
+    vi.stubGlobal("fetch", fakeApi(answer, extra, calls));
+    await openRepo();
+    expect(await screen.findByText("Sign in to save threads")).toBeTruthy();
+    ask("How are passwords hashed?");
+    await screen.findByText(/PBKDF2 is used/);
+    const chat = calls.find((c) => c.url === "/api/repos/r1/chat");
+    expect(JSON.parse(String(chat?.init?.body)).thread_id).toBeUndefined();
   });
 });

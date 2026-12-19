@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Answer, sourceLabel } from "@/components/answer";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { streamChat, type ChatRequest, type Source } from "@/lib/api";
+import { ApiError, request, streamChat, type ChatRequest, type Source, type Thread, type ThreadSummary } from "@/lib/api";
 
 type Turn = {
   question: string;
@@ -17,8 +17,25 @@ type Turn = {
   running: boolean;
 };
 
+/** A saved thread's messages as the turns this view shows: each question with the answer that followed it. */
+function savedTurns(thread: Thread): Turn[] {
+  const turns: Turn[] = [];
+  for (const message of thread.messages) {
+    if (message.role === "user") {
+      turns.push({ question: message.content, steps: [], answer: "", sources: [], model: null, error: null, running: false });
+    } else if (turns.length) {
+      Object.assign(turns[turns.length - 1], { answer: message.content, sources: message.sources });
+    }
+  }
+  return turns;
+}
+
 export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Source) => void }) {
   const [turns, setTurns] = useState<Turn[]>([]);
+  // null: this API cannot save threads for us (sign-in needed, or it failed); the chat still works.
+  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
+  const [threadNote, setThreadNote] = useState<string | null>(null);
+  const [threadId, setThreadId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<ChatRequest["mode"]>("agent");
   const abort = useRef<AbortController | null>(null);
@@ -26,6 +43,53 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
   const busy = turns.at(-1)?.running ?? false;
 
   useEffect(() => () => abort.current?.abort(), []);
+
+  async function loadThreads() {
+    try {
+      setThreads(await request<ThreadSummary[]>(`/repos/${repoId}/threads`));
+      setThreadNote(null);
+    } catch (error) {
+      setThreads(null);
+      setThreadNote(error instanceof ApiError && error.status === 401 ? "Sign in to save threads" : null);
+    }
+  }
+
+  useEffect(() => {
+    void loadThreads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per repo; the Chat is keyed by repo
+  }, []);
+
+  async function openThread(id: string) {
+    abort.current?.abort();
+    if (!id) {
+      setThreadId(null);
+      setTurns([]);
+      return;
+    }
+    try {
+      const thread = await request<Thread>(`/threads/${id}`);
+      setThreadId(thread.id);
+      setTurns(savedTurns(thread));
+    } catch (error) {
+      setThreadNote((error as Error).message);
+    }
+  }
+
+  /** The thread this question is saved in, started on the first question of a new conversation. */
+  async function currentThread(text: string): Promise<string | undefined> {
+    if (threadId) return threadId;
+    if (threads === null) return undefined;
+    try {
+      const thread = await request<Thread>(`/repos/${repoId}/threads`, {});
+      // List it straight away, titled by its question, so the picker names the conversation while it streams.
+      const summary = { id: thread.id, title: text.split("\n")[0], message_count: 0, updated_at: "" };
+      setThreads((all) => [summary, ...(all ?? [])]);
+      setThreadId(thread.id);
+      return thread.id;
+    } catch {
+      return undefined; // answering matters more than saving
+    }
+  }
 
   // Follow the answer as it grows, unless the reader has scrolled up to look at something.
   useEffect(() => {
@@ -49,13 +113,15 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
     const controller = new AbortController();
     abort.current = controller;
     try {
-      for await (const event of streamChat(repoId, { question: text, history, mode }, controller.signal)) {
+      const thread_id = await currentThread(text);
+      for await (const event of streamChat(repoId, { question: text, history, mode, thread_id }, controller.signal)) {
         if (event.event === "step") update((turn) => ({ steps: [...turn.steps, event.data.label] }));
         else if (event.event === "sources") update(() => ({ sources: event.data.sources }));
         else if (event.event === "token") update((turn) => ({ answer: turn.answer + event.data.text }));
         else if (event.event === "done") update(() => ({ model: event.data.model }));
       }
       update(() => ({ running: false }));
+      if (threads !== null) void loadThreads();
     } catch (error) {
       const stopped = controller.signal.aborted;
       update(() => ({ running: false, error: stopped ? "Stopped." : (error as Error).message }));
@@ -68,6 +134,33 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
 
   return (
     <section aria-label="Chat" className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-2 px-4 pt-3 text-sm">
+        {threads !== null ? (
+          <>
+            <select
+              aria-label="Saved threads"
+              className="min-w-0 flex-1 truncate rounded-md border border-border bg-background px-2 py-1"
+              value={threadId ?? ""}
+              disabled={busy}
+              onChange={(event) => void openThread(event.target.value)}
+            >
+              <option value="">New conversation</option>
+              {threads.map((thread) => (
+                <option key={thread.id} value={thread.id}>
+                  {thread.title || "Untitled"}
+                </option>
+              ))}
+            </select>
+            {threadId ? (
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void openThread("")}>
+                New
+              </Button>
+            ) : null}
+          </>
+        ) : threadNote ? (
+          <p className="text-muted-foreground">{threadNote}</p>
+        ) : null}
+      </div>
       <div ref={log} className="min-h-0 flex-1 space-y-7 overflow-auto px-4 py-4" aria-live="polite">
         {turns.length === 0 ? (
           <div className="space-y-2 text-muted-foreground">

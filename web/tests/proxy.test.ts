@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { GET, POST } from "@/app/api/[...path]/route";
+import { DELETE, GET, POST } from "@/app/api/[...path]/route";
 
 const context = (...path: string[]) => ({ params: Promise.resolve({ path }) });
 
@@ -34,5 +34,38 @@ describe("API proxy", () => {
     const response = await GET(new NextRequest("http://localhost:3000/api/health"), context("health"));
     expect(response.status).toBe(502);
     expect((await response.json()).detail).toContain("Cannot reach the API");
+  });
+
+  it("passes the session cookie to the API", async () => {
+    const fetched = vi.fn(async (_url: string, init: RequestInit) => Response.json(new Headers(init.headers).get("cookie")));
+    vi.stubGlobal("fetch", fetched);
+    const request = new NextRequest("http://localhost:3000/api/auth/me", { headers: { cookie: "rag_session=abc" } });
+    expect(await (await GET(request, context("auth", "me"))).json()).toBe("rag_session=abc");
+  });
+
+  it("hands sign-in redirects and cookies back to the browser", async () => {
+    const fetched = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(init.redirect).toBe("manual");
+      return new Response(null, {
+        status: 303,
+        headers: { location: "/?repo=r", "set-cookie": "rag_session=xyz; HttpOnly; Path=/; SameSite=lax" },
+      });
+    });
+    vi.stubGlobal("fetch", fetched);
+    const response = await GET(new NextRequest("http://localhost:3000/api/auth/github/callback?code=c&state=s"), context("auth", "github", "callback"));
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/?repo=r");
+    expect(response.headers.get("set-cookie")).toContain("rag_session=xyz");
+  });
+
+  it("forwards deletes without a body", async () => {
+    const fetched = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(init.method).toBe("DELETE");
+      expect(init.body).toBeUndefined();
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetched);
+    const request = new NextRequest("http://localhost:3000/api/threads/t1", { method: "DELETE", headers: { host: "localhost:3000" } });
+    expect((await DELETE(request, context("threads", "t1"))).status).toBe(204);
   });
 });
