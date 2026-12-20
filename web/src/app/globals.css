@@ -39,7 +39,7 @@
   --muted: #eceef2;
   --foreground: #16191d;
   --muted-foreground: #57606a;
-  --faint: #6e7781;
+  --faint: #636c76;
   --primary: #2f5fd0;
   --primary-foreground: #ffffff;
   --primary-soft: rgb(47 95 208 / 0.1);
@@ -234,7 +234,7 @@
   /* The citation number beside the first line of a cited range. */
   .code li[data-cite-mark]::after {
     content: attr(data-cite-mark);
-    @apply sticky left-1 z-20 order-first -mr-4 mt-[3px] grid h-4 min-w-4 place-items-center rounded bg-primary px-1 font-sans text-[0.625rem] font-semibold text-primary-foreground select-none;
+    @apply absolute top-1 left-1.5 z-20 grid h-4 min-w-4 place-items-center rounded bg-primary px-1 font-sans text-[0.625rem] leading-none font-semibold text-primary-foreground select-none;
   }
   .code code {
     @apply whitespace-pre;
