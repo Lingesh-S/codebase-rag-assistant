@@ -71,6 +71,11 @@ describe("FileTree", () => {
     expect(screen.getByRole("button", { name: "pkg" }).getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("says the index has no files rather than that nothing matches", () => {
+    render(<FileTree paths={[]} current={null} onOpen={vi.fn()} />);
+    expect(screen.getByText("No files in this index")).toBeTruthy();
+  });
+
   it("says so when no file matches", () => {
     render(<FileTree paths={paths} current={null} onOpen={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "zzz" } });

@@ -76,7 +76,7 @@ export function FileTree({ paths, current, onOpen }: Props) {
       {shown.length ? (
         <ul className="min-h-0 flex-1 overflow-auto px-2 py-1">{rows(tree, 0)}</ul>
       ) : (
-        <p className="px-4 py-3 text-sm text-muted-foreground">No files match</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground">{paths.length ? "No files match" : "No files in this index"}</p>
       )}
     </nav>
   );
