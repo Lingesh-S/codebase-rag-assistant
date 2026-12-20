@@ -1,13 +1,17 @@
 // web/src/components/workspace.tsx
 "use client";
 
+import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Account } from "@/components/account";
+import { Brand } from "@/components/brand";
 import { Chat } from "@/components/chat";
 import { CodeViewer, type Target } from "@/components/code-viewer";
 import { FileTree } from "@/components/file-tree";
-import { StartPage, type Progress } from "@/components/start-page";
+import { StartPage, repoSize, type Progress } from "@/components/start-page";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
+import { statusLabel } from "@/components/ui/status-dot";
 import { repoSource, request, type Job, type Repo, type RepoFile, type Source } from "@/lib/api";
 
 type Pane = "files" | "code" | "chat";
@@ -72,24 +76,25 @@ export function Workspace() {
     }
   }
 
-  function openFile(path: string, start?: number, end?: number) {
-    setTarget((last) => ({ path, start, end, key: (last?.key ?? 0) + 1 }));
+  function openFile(path: string, start?: number, end?: number, cite?: number) {
+    setTarget((last) => ({ path, start, end, cite, key: (last?.key ?? 0) + 1 }));
     setPane("code");
   }
 
-  const cite = (source: Source) => openFile(source.source, source.start_line, source.end_line);
+  const cite = (source: Source) => openFile(source.source, source.start_line, source.end_line, source.n);
   const job = progress?.job;
 
+  // While a reindex runs (or after it failed), a slim strip under the top bar says so.
   const status = progress ? (
-    <div role="status" className="space-y-1.5">
-      <p className="truncate text-sm">
+    <div role="status" className="flex items-center gap-3 border-b bg-panel px-4 py-1.5 text-xs text-muted-foreground">
+      <span className="shrink-0">
         {job?.stage || `Preparing ${progress.name}`}
-        {job?.total ? ` (${job.done} of ${job.total})` : "…"}
-      </p>
+        {job?.total ? ` · ${job.done} of ${job.total}` : "…"}
+      </span>
       <progress className="progress" max={job?.total || undefined} value={job?.total ? job.done : undefined} />
     </div>
   ) : error ? (
-    <p role="alert" className="text-sm text-destructive">
+    <p role="alert" className="border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
       {error}
     </p>
   ) : null;
@@ -108,48 +113,60 @@ export function Workspace() {
     );
   }
 
-  const panes: [Pane, string][] = [
-    ["files", "Files"],
-    ["code", "Code"],
-    ["chat", "Chat"],
-  ];
+  const size = repoSize(open.repo);
+  const home = () => {
+    setOpen(null);
+    setError(null);
+    setPane("chat");
+  };
 
   return (
     <main className="flex h-dvh flex-col">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
-        <h1 className="min-w-0 truncate text-base font-semibold" title={open.repo.location}>
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-panel px-3 sm:px-4">
+        <Brand onHome={home} />
+        <span aria-hidden className="hidden text-faint sm:inline">
+          /
+        </span>
+        <h1 className="min-w-0 truncate font-medium" title={open.repo.location}>
           {open.repo.name}
         </h1>
-        <p className="text-sm text-muted-foreground">{open.files.length} files</p>
-        <div className="ml-auto flex items-center gap-2">
+        <span className="hidden shrink-0 items-center gap-2 rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground md:inline-flex">
+          <span aria-hidden data-status={open.repo.status} className="status-dot" />
+          {statusLabel(open.repo.status)}
+          {size ? ` · ${size}` : ""}
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <Account />
-          <Button variant="ghost" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
-            Reindex
-          </Button>
-          <Button variant="outline" onClick={() => { setOpen(null); setError(null); setPane("chat"); }}>
-            Change repository
+          <Button variant="ghost" size="sm" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
+            <RefreshCw aria-hidden />
+            <span className="hidden sm:inline">Reindex</span>
           </Button>
         </div>
-        {status ? <div className="w-full">{status}</div> : null}
       </header>
+      {status}
 
-      <div className="flex gap-1 px-3 pb-2 lg:hidden">
-        {panes.map(([id, label]) => (
-          <Button key={id} variant={pane === id ? "secondary" : "ghost"} aria-pressed={pane === id} onClick={() => setPane(id)}>
-            {label}
-          </Button>
-        ))}
+      <div className="flex justify-center border-b px-3 py-2 lg:hidden">
+        <Segmented
+          label="Pane"
+          value={pane}
+          onChange={setPane}
+          options={[
+            { value: "files", label: "Files" },
+            { value: "code", label: "Code" },
+            { value: "chat", label: "Chat" },
+          ]}
+        />
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)_minmax(22rem,30rem)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)_minmax(22rem,28rem)]">
         {/* Panes stay mounted when hidden, so the conversation survives switching on a narrow screen. */}
-        <div className={`min-h-0 bg-panel ${pane === "files" ? "" : "hidden"} lg:block`}>
+        <div className={`min-h-0 border-r bg-panel ${pane === "files" ? "" : "hidden"} lg:block`}>
           <FileTree paths={open.files.map((file) => file.path)} current={target?.path ?? null} onOpen={openFile} />
         </div>
         <div className={`min-h-0 min-w-0 bg-code ${pane === "code" ? "" : "hidden"} lg:block`}>
           <CodeViewer repoId={open.repo.id} target={target} />
         </div>
-        <div className={`min-h-0 min-w-0 bg-panel ${pane === "chat" ? "" : "hidden"} lg:block`}>
+        <div className={`min-h-0 min-w-0 border-l bg-panel ${pane === "chat" ? "" : "hidden"} lg:block`}>
           <Chat key={open.repo.id} repoId={open.repo.id} onCite={cite} />
         </div>
       </div>

@@ -127,7 +127,15 @@
   }
 
   .tree-row {
-    @apply flex w-full items-center gap-1 rounded-md py-1 pr-2 text-left text-sm hover:bg-muted focus-visible:outline-2 aria-[current]:bg-secondary;
+    @apply flex w-full items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[0.8125rem] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 aria-[current]:bg-primary-soft aria-[current]:text-foreground;
+  }
+
+  .pill-accent {
+    @apply shrink-0 rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary;
+  }
+
+  .kbd {
+    @apply inline-block rounded border border-b-2 px-1 font-sans text-[0.6875rem] leading-4 text-muted-foreground;
   }
 
   .source-row {
@@ -202,18 +210,24 @@
     @apply font-mono text-[0.8125rem] leading-6;
   }
   .code li {
-    @apply flex w-max min-w-full pr-4;
+    @apply relative flex w-max min-w-full pr-4;
   }
   .code li::before {
     content: attr(data-line);
-    @apply sticky left-0 w-14 shrink-0 bg-code pr-4 text-right text-muted-foreground tabular-nums select-none;
+    @apply sticky left-0 z-10 w-14 shrink-0 bg-code pr-4 text-right text-faint tabular-nums select-none;
   }
   .code li[data-cited],
   .code li[data-cited]::before {
     background: var(--cited);
   }
   .code li[data-cited]::before {
-    @apply font-semibold text-foreground;
+    @apply font-semibold text-primary;
+    box-shadow: inset 2px 0 0 var(--primary);
+  }
+  /* The citation number beside the first line of a cited range. */
+  .code li[data-cite-mark]::after {
+    content: attr(data-cite-mark);
+    @apply sticky left-1 z-20 order-first -mr-4 mt-[3px] grid h-4 min-w-4 place-items-center rounded bg-primary px-1 font-sans text-[0.625rem] font-semibold text-primary-foreground select-none;
   }
   .code code {
     @apply whitespace-pre;

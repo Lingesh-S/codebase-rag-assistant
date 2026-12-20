@@ -77,6 +77,21 @@ describe("Workspace", () => {
     await waitFor(() => expect(document.querySelector("[data-cited]")?.textContent).toBe("b"));
   });
 
+  it("shows the repository's index state and size in the top bar", async () => {
+    const sized = (url: string) =>
+      url === "/api/repos/r1" ? Response.json({ ...repo, status: "ready", stats: { total_files: 11, total_chunks: 20 } }) : undefined;
+    vi.stubGlobal("fetch", fakeApi(answer, sized));
+    await openRepo();
+    expect(screen.getByText("Ready · 11 files · 20 chunks")).toBeTruthy();
+  });
+
+  it("goes back to the start page from the brand", async () => {
+    vi.stubGlobal("fetch", fakeApi(answer));
+    await openRepo();
+    fireEvent.click(screen.getByTitle("Back to the start page"));
+    expect(await screen.findByLabelText("Folder path or GitHub URL")).toBeTruthy();
+  });
+
   it("shows why an answer failed and lets the question be asked again", async () => {
     vi.stubGlobal("fetch", fakeApi('event: error\ndata: {"message":"model crashed"}'));
     await openRepo();
