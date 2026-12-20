@@ -51,6 +51,14 @@ def test_app_renders_and_asks_for_an_index_first(no_llm):
     assert "Build the index first" in at.chat_message[-1].markdown[0].value
 
 
+def test_header_is_a_plain_title(no_llm):
+    at = AppTest.from_file(APP, default_timeout=60).run()
+
+    assert not at.exception
+    assert [title.value for title in at.title] == ["Codebase RAG Assistant"]
+    assert not any("github-btn" in block.value or "header-centered" in block.value for block in at.markdown)
+
+
 def test_ollama_model_defaults_to_the_configured_model(no_llm, monkeypatch):
     from rag_pipeline import generator
 

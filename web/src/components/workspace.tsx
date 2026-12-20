@@ -1,13 +1,18 @@
 // web/src/components/workspace.tsx
 "use client";
 
-import { useEffect, useState } from "react";
+import { RefreshCw, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Account } from "@/components/account";
-import { Chat } from "@/components/chat";
+import { Brand } from "@/components/brand";
+import { Chat, type ChatHandle } from "@/components/chat";
 import { CodeViewer, type Target } from "@/components/code-viewer";
 import { FileTree } from "@/components/file-tree";
+import { QuickOpen } from "@/components/quick-open";
+import { StartPage, repoSize, type Progress } from "@/components/start-page";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
+import { statusLabel } from "@/components/ui/status-dot";
 import { repoSource, request, type Job, type Repo, type RepoFile, type Source } from "@/lib/api";
 
 type Pane = "files" | "code" | "chat";
@@ -27,10 +32,13 @@ export function Workspace() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [open, setOpen] = useState<{ repo: Repo; files: RepoFile[] } | null>(null);
   const [input, setInput] = useState("");
-  const [progress, setProgress] = useState<{ name: string; job: Job | null } | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [pane, setPane] = useState<Pane>("chat");
+  const [finding, setFinding] = useState(false);
+  const chat = useRef<ChatHandle>(null);
+  const repoOpen = open !== null;
 
   useEffect(() => {
     request<Repo[]>("/repos", undefined, "GET")
@@ -38,14 +46,27 @@ export function Workspace() {
       .catch((problem: Error) => setError(problem.message));
   }, []);
 
+  // Ctrl K (Cmd K on a Mac) opens quick-open while a repository is open.
+  useEffect(() => {
+    if (!repoOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setFinding(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [repoOpen]);
+
   /** Indexes the repo if needed (or again when asked), then loads its file list. */
   async function show(repo: Repo, reindex = false) {
     setError(null);
-    setProgress({ name: repo.name, job: null });
+    setProgress({ name: repo.name, job: null, kind: repo.kind });
     try {
       if (reindex || repo.status !== "ready") {
         const job = await request<Job>(`/repos/${repo.id}/index`, undefined, "POST");
-        await waitForJob(job, (latest) => setProgress({ name: repo.name, job: latest }));
+        await waitForJob(job, (latest) => setProgress({ name: repo.name, job: latest, kind: repo.kind }));
       }
       const ready = await request<Repo>(`/repos/${repo.id}`);
       const files = await request<RepoFile[]>(`/repos/${repo.id}/files`);
@@ -60,140 +81,137 @@ export function Workspace() {
     }
   }
 
-  async function add() {
+  async function add(typed: string) {
     setError(null);
-    setProgress({ name: input.trim(), job: null });
+    const source = repoSource(typed);
+    setProgress({ name: typed.trim(), job: null, kind: "github_url" in source ? "github" : "folder" });
     try {
-      await show(await request<Repo>("/repos", repoSource(input)));
+      await show(await request<Repo>("/repos", source));
     } catch (problem) {
       setError((problem as Error).message);
       setProgress(null);
     }
   }
 
-  function openFile(path: string, start?: number, end?: number) {
-    setTarget((last) => ({ path, start, end, key: (last?.key ?? 0) + 1 }));
+  function openFile(path: string, start?: number, end?: number, cite?: number) {
+    setTarget((last) => ({ path, start, end, cite, key: (last?.key ?? 0) + 1 }));
     setPane("code");
   }
 
-  const cite = (source: Source) => openFile(source.source, source.start_line, source.end_line);
+  const cite = (source: Source) => openFile(source.source, source.start_line, source.end_line, source.n);
   const job = progress?.job;
 
+  // While a reindex runs (or after it failed), a slim strip under the top bar says so.
   const status = progress ? (
-    <div role="status" className="space-y-1.5">
-      <p className="truncate text-sm">
+    <div role="status" className="flex items-center gap-3 border-b bg-panel px-4 py-1.5 text-xs text-muted-foreground">
+      <span className="shrink-0">
         {job?.stage || `Preparing ${progress.name}`}
-        {job?.total ? ` (${job.done} of ${job.total})` : "…"}
-      </p>
+        {job?.total ? ` · ${job.done} of ${job.total}` : "…"}
+      </span>
       <progress className="progress" max={job?.total || undefined} value={job?.total ? job.done : undefined} />
     </div>
   ) : error ? (
-    <p role="alert" className="text-sm text-destructive">
+    <p role="alert" className="border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
       {error}
     </p>
   ) : null;
 
-  const picker = (
-    <form
-      className="flex w-full gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (input.trim() && !progress) void add();
-      }}
-    >
-      <Input
-        aria-label="Folder path or GitHub URL"
-        placeholder="Folder path or GitHub URL"
-        className="bg-background"
-        value={input}
-        onChange={(event) => setInput(event.target.value)}
-      />
-      <Button type="submit" disabled={!input.trim() || Boolean(progress)}>
-        Open repository
-      </Button>
-    </form>
-  );
-
   if (!open) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-6 px-6 py-12">
-        <div className="fixed top-3 right-4">
-          <Account />
-        </div>
-        <div className="space-y-3">
-          <h1 className="text-4xl font-semibold tracking-tight text-balance">Ask your codebase</h1>
-          <p className="text-muted-foreground">
-            Open a folder on this machine or a GitHub repository (private ones after you sign in). Every answer points to
-            the exact lines it came from.
-          </p>
-        </div>
-        {picker}
-        {status}
-        {repos.length ? (
-          <section className="space-y-2">
-            <h2 className="text-sm font-semibold">Already added</h2>
-            <ul>
-              {repos.map((repo) => (
-                <li key={repo.id}>
-                  <button type="button" className="source-row py-2" disabled={Boolean(progress)} onClick={() => void show(repo)}>
-                    <span className="shrink-0 font-medium">{repo.name}</span>
-                    {repo.private ? <span className="shrink-0 text-xs text-muted-foreground">private</span> : null}
-                    <span className="truncate text-muted-foreground">{repo.location}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
-      </main>
+      <StartPage
+        repos={repos}
+        input={input}
+        onInput={setInput}
+        onSubmit={() => void add(input)}
+        onTry={(value) => {
+          setInput(value);
+          void add(value);
+        }}
+        onOpenRepo={(repo) => void show(repo)}
+        progress={progress}
+        error={error}
+      />
     );
   }
 
-  const panes: [Pane, string][] = [
-    ["files", "Files"],
-    ["code", "Code"],
-    ["chat", "Chat"],
-  ];
+  const size = repoSize(open.repo);
+  const home = () => {
+    setOpen(null);
+    setError(null);
+    setPane("chat");
+  };
 
   return (
     <main className="flex h-dvh flex-col">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
-        <h1 className="min-w-0 truncate text-base font-semibold" title={open.repo.location}>
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-panel px-3 sm:px-4">
+        <Brand onHome={home} />
+        <span aria-hidden className="hidden text-faint sm:inline">
+          /
+        </span>
+        <h1 className="min-w-0 truncate font-medium" title={open.repo.location}>
           {open.repo.name}
         </h1>
-        <p className="text-sm text-muted-foreground">{open.files.length} files</p>
-        <div className="ml-auto flex items-center gap-2">
+        <span className="hidden shrink-0 items-center gap-2 rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground md:inline-flex">
+          <span aria-hidden data-status={open.repo.status} className="status-dot" />
+          {statusLabel(open.repo.status)}
+          {size ? ` · ${size}` : ""}
+        </span>
+        <button
+          type="button"
+          aria-label="Search files or ask a question (Ctrl K)"
+          onClick={() => setFinding(true)}
+          className="ml-auto flex shrink-0 items-center gap-2 rounded-lg border bg-panel-2 px-2.5 py-1.5 text-[0.8125rem] text-faint hover:border-input hover:text-muted-foreground focus-visible:outline-2 md:w-72"
+        >
+          <Search aria-hidden className="size-3.5" />
+          <span className="hidden md:inline">Search files or ask a question</span>
+          <kbd className="kbd ml-auto hidden md:inline-block">Ctrl K</kbd>
+        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Account />
-          <Button variant="ghost" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
-            Reindex
-          </Button>
-          <Button variant="outline" onClick={() => { setOpen(null); setError(null); setPane("chat"); }}>
-            Change repository
+          <Button variant="ghost" size="sm" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
+            <RefreshCw aria-hidden />
+            <span className="hidden sm:inline">Reindex</span>
           </Button>
         </div>
-        {status ? <div className="w-full">{status}</div> : null}
       </header>
+      {status}
 
-      <div className="flex gap-1 px-3 pb-2 lg:hidden">
-        {panes.map(([id, label]) => (
-          <Button key={id} variant={pane === id ? "secondary" : "ghost"} aria-pressed={pane === id} onClick={() => setPane(id)}>
-            {label}
-          </Button>
-        ))}
+      <div className="flex justify-center border-b px-3 py-2 lg:hidden">
+        <Segmented
+          label="Pane"
+          value={pane}
+          onChange={setPane}
+          options={[
+            { value: "files", label: "Files" },
+            { value: "code", label: "Code" },
+            { value: "chat", label: "Chat" },
+          ]}
+        />
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)_minmax(22rem,30rem)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[15rem_minmax(0,1fr)_minmax(22rem,28rem)]">
         {/* Panes stay mounted when hidden, so the conversation survives switching on a narrow screen. */}
-        <div className={`min-h-0 bg-panel ${pane === "files" ? "" : "hidden"} lg:block`}>
+        <div className={`min-h-0 border-r bg-panel ${pane === "files" ? "" : "hidden"} lg:block`}>
           <FileTree paths={open.files.map((file) => file.path)} current={target?.path ?? null} onOpen={openFile} />
         </div>
         <div className={`min-h-0 min-w-0 bg-code ${pane === "code" ? "" : "hidden"} lg:block`}>
           <CodeViewer repoId={open.repo.id} target={target} />
         </div>
-        <div className={`min-h-0 min-w-0 bg-panel ${pane === "chat" ? "" : "hidden"} lg:block`}>
-          <Chat key={open.repo.id} repoId={open.repo.id} onCite={cite} />
+        <div className={`min-h-0 min-w-0 border-l bg-panel ${pane === "chat" ? "" : "hidden"} lg:block`}>
+          <Chat key={open.repo.id} ref={chat} repoId={open.repo.id} onCite={cite} />
         </div>
       </div>
+
+      <QuickOpen
+        open={finding}
+        paths={open.files.map((file) => file.path)}
+        onClose={() => setFinding(false)}
+        onOpenFile={(path) => openFile(path)}
+        onAsk={(question) => {
+          setPane("chat");
+          chat.current?.ask(question);
+        }}
+      />
     </main>
   );
 }
