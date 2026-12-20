@@ -56,9 +56,13 @@ async function openRepo(calls: Calls) {
   await screen.findByRole("button", { name: "pkg" });
 }
 
-function find(text: string) {
-  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-  const box = screen.getByLabelText("Find a file or ask a question");
+// The shortcut listener is attached in an effect just after the workspace renders, and the dialog mounts its
+// content a moment after opening, so press Ctrl K until the box is there rather than expecting it at once.
+async function find(text: string) {
+  const box = await waitFor(() => {
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    return screen.getByLabelText("Find a file or ask a question");
+  });
   fireEvent.change(box, { target: { value: text } });
   fireEvent.keyDown(box, { key: "Enter" });
 }
@@ -66,7 +70,7 @@ function find(text: string) {
 describe("QuickOpen", () => {
   it("opens the best matching file with Ctrl K and shows it in the code pane", async () => {
     await openRepo([]);
-    find("auth");
+    await find("auth");
     await waitFor(() => expect(screen.getAllByTitle("pkg/auth.py").some((el) => el.tagName === "H2")).toBe(true));
     expect(screen.getByRole("radio", { name: "Code" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -75,7 +79,7 @@ describe("QuickOpen", () => {
   it("asks the text as a question when no file matches", async () => {
     const calls: Calls = [];
     await openRepo(calls);
-    find("where is login");
+    await find("where is login");
     await screen.findByText(/It is in auth.py/);
     const chat = calls.find((c) => c.url === "/api/repos/r1/chat");
     expect(JSON.parse(String(chat?.init?.body)).question).toBe("where is login");
