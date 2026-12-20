@@ -6,8 +6,8 @@ import { Account } from "@/components/account";
 import { Chat } from "@/components/chat";
 import { CodeViewer, type Target } from "@/components/code-viewer";
 import { FileTree } from "@/components/file-tree";
+import { StartPage, type Progress } from "@/components/start-page";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { repoSource, request, type Job, type Repo, type RepoFile, type Source } from "@/lib/api";
 
 type Pane = "files" | "code" | "chat";
@@ -27,7 +27,7 @@ export function Workspace() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [open, setOpen] = useState<{ repo: Repo; files: RepoFile[] } | null>(null);
   const [input, setInput] = useState("");
-  const [progress, setProgress] = useState<{ name: string; job: Job | null } | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [pane, setPane] = useState<Pane>("chat");
@@ -41,11 +41,11 @@ export function Workspace() {
   /** Indexes the repo if needed (or again when asked), then loads its file list. */
   async function show(repo: Repo, reindex = false) {
     setError(null);
-    setProgress({ name: repo.name, job: null });
+    setProgress({ name: repo.name, job: null, kind: repo.kind });
     try {
       if (reindex || repo.status !== "ready") {
         const job = await request<Job>(`/repos/${repo.id}/index`, undefined, "POST");
-        await waitForJob(job, (latest) => setProgress({ name: repo.name, job: latest }));
+        await waitForJob(job, (latest) => setProgress({ name: repo.name, job: latest, kind: repo.kind }));
       }
       const ready = await request<Repo>(`/repos/${repo.id}`);
       const files = await request<RepoFile[]>(`/repos/${repo.id}/files`);
@@ -62,9 +62,10 @@ export function Workspace() {
 
   async function add() {
     setError(null);
-    setProgress({ name: input.trim(), job: null });
+    const source = repoSource(input);
+    setProgress({ name: input.trim(), job: null, kind: "github_url" in source ? "github" : "folder" });
     try {
-      await show(await request<Repo>("/repos", repoSource(input)));
+      await show(await request<Repo>("/repos", source));
     } catch (problem) {
       setError((problem as Error).message);
       setProgress(null);
@@ -93,59 +94,17 @@ export function Workspace() {
     </p>
   ) : null;
 
-  const picker = (
-    <form
-      className="flex w-full gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (input.trim() && !progress) void add();
-      }}
-    >
-      <Input
-        aria-label="Folder path or GitHub URL"
-        placeholder="Folder path or GitHub URL"
-        className="bg-background"
-        value={input}
-        onChange={(event) => setInput(event.target.value)}
-      />
-      <Button type="submit" disabled={!input.trim() || Boolean(progress)}>
-        Open repository
-      </Button>
-    </form>
-  );
-
   if (!open) {
     return (
-      <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-6 px-6 py-12">
-        <div className="fixed top-3 right-4">
-          <Account />
-        </div>
-        <div className="space-y-3">
-          <h1 className="text-4xl font-semibold tracking-tight text-balance">Ask your codebase</h1>
-          <p className="text-muted-foreground">
-            Open a folder on this machine or a GitHub repository (private ones after you sign in). Every answer points to
-            the exact lines it came from.
-          </p>
-        </div>
-        {picker}
-        {status}
-        {repos.length ? (
-          <section className="space-y-2">
-            <h2 className="text-sm font-semibold">Already added</h2>
-            <ul>
-              {repos.map((repo) => (
-                <li key={repo.id}>
-                  <button type="button" className="source-row py-2" disabled={Boolean(progress)} onClick={() => void show(repo)}>
-                    <span className="shrink-0 font-medium">{repo.name}</span>
-                    {repo.private ? <span className="shrink-0 text-xs text-muted-foreground">private</span> : null}
-                    <span className="truncate text-muted-foreground">{repo.location}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
-      </main>
+      <StartPage
+        repos={repos}
+        input={input}
+        onInput={setInput}
+        onSubmit={() => void add()}
+        onOpenRepo={(repo) => void show(repo)}
+        progress={progress}
+        error={error}
+      />
     );
   }
 

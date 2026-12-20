@@ -94,6 +94,20 @@
 }
 
 @layer components {
+  .brand-mark {
+    @apply block size-[18px] shrink-0 rounded-[5px];
+    background: conic-gradient(from 210deg, #7aa2ff, #a78bfa, #3fb9b0, #7aa2ff);
+  }
+
+  /* A faint wash of the accent behind the start page's headline. */
+  .start-hero {
+    background: radial-gradient(720px 340px at 50% -60px, var(--primary-soft), transparent 70%);
+  }
+
+  .badge {
+    @apply shrink-0 rounded-full border px-2 py-px text-[0.6875rem] font-medium text-muted-foreground;
+  }
+
   .status-dot {
     @apply block size-2 rounded-full bg-faint;
   }
