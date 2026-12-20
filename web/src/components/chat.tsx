@@ -31,6 +31,20 @@ const MODES: { value: Mode; label: string }[] = [
 
 const IDEAS = ["What does this project do?", "Where does execution start?", "How are errors handled?"];
 
+// Read only when a question is sent or finishes, never while rendering.
+const clock = () => performance.now();
+
+// threads is null when this API cannot save threads for us (sign-in needed, or it failed); the chat still works.
+type SavedThreads = { threads: ThreadSummary[] | null; note: string | null };
+
+async function fetchThreads(repoId: string): Promise<SavedThreads> {
+  try {
+    return { threads: await request<ThreadSummary[]>(`/repos/${repoId}/threads`), note: null };
+  } catch (error) {
+    return { threads: null, note: error instanceof ApiError && error.status === 401 ? "Sign in to save threads" : null };
+  }
+}
+
 const blank = { steps: [], answer: "", sources: [], model: null, error: null, running: false, mode: null, startedAt: 0, elapsed: null };
 
 /** A saved thread's messages as the turns this view shows: each question with the answer that followed it. */
@@ -97,7 +111,6 @@ function SourceCards({ sources, onCite }: { sources: Source[]; onCite: (source: 
 
 export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Source) => void }) {
   const [turns, setTurns] = useState<Turn[]>([]);
-  // null: this API cannot save threads for us (sign-in needed, or it failed); the chat still works.
   const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
   const [threadNote, setThreadNote] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -109,20 +122,22 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
 
   useEffect(() => () => abort.current?.abort(), []);
 
-  async function loadThreads() {
-    try {
-      setThreads(await request<ThreadSummary[]>(`/repos/${repoId}/threads`));
-      setThreadNote(null);
-    } catch (error) {
-      setThreads(null);
-      setThreadNote(error instanceof ApiError && error.status === 401 ? "Sign in to save threads" : null);
-    }
+  function showThreads(found: SavedThreads) {
+    setThreads(found.threads);
+    setThreadNote(found.note);
   }
 
+  const loadThreads = async () => showThreads(await fetchThreads(repoId));
+
   useEffect(() => {
-    void loadThreads();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per repo; the Chat is keyed by repo
-  }, []);
+    let live = true;
+    void fetchThreads(repoId).then((found) => {
+      if (live) showThreads(found);
+    });
+    return () => {
+      live = false;
+    };
+  }, [repoId]);
 
   async function openThread(id: string) {
     abort.current?.abort();
@@ -169,13 +184,13 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
         { role: "user" as const, content: turn.question },
         { role: "assistant" as const, content: turn.answer },
       ]);
-    const startedAt = performance.now();
+    const startedAt = clock();
     const fresh: Turn = { ...blank, question: text, running: true, mode, startedAt };
     setTurns((all) => [...all, fresh]);
     setQuestion("");
     const update = (change: (turn: Turn) => Partial<Turn>) =>
       setTurns((all) => all.map((turn, i) => (i === all.length - 1 ? { ...turn, ...change(turn) } : turn)));
-    const finish = (change: Partial<Turn>) => update(() => ({ running: false, elapsed: (performance.now() - startedAt) / 1000, ...change }));
+    const finish = (change: Partial<Turn>) => update(() => ({ running: false, elapsed: (clock() - startedAt) / 1000, ...change }));
 
     const controller = new AbortController();
     abort.current = controller;
