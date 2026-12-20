@@ -27,6 +27,7 @@ function page(overrides: Partial<Parameters<typeof StartPage>[0]> = {}) {
     input: "",
     onInput: vi.fn(),
     onSubmit: vi.fn(),
+    onTry: vi.fn(),
     onOpenRepo: vi.fn(),
     progress: null,
     error: null,
@@ -54,10 +55,10 @@ describe("StartPage", () => {
     expect(props.onOpenRepo).toHaveBeenCalledWith(repos[0]);
   });
 
-  it("fills the box from an example chip", () => {
+  it("opens an example with one click", () => {
     const props = page();
     fireEvent.click(screen.getByRole("button", { name: "pallets/itsdangerous" }));
-    expect(props.onInput).toHaveBeenCalledWith("https://github.com/pallets/itsdangerous");
+    expect(props.onTry).toHaveBeenCalledWith("https://github.com/pallets/itsdangerous");
   });
 
   it("submits what was typed", () => {

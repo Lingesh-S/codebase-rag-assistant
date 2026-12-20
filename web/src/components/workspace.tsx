@@ -81,10 +81,10 @@ export function Workspace() {
     }
   }
 
-  async function add() {
+  async function add(typed: string) {
     setError(null);
-    const source = repoSource(input);
-    setProgress({ name: input.trim(), job: null, kind: "github_url" in source ? "github" : "folder" });
+    const source = repoSource(typed);
+    setProgress({ name: typed.trim(), job: null, kind: "github_url" in source ? "github" : "folder" });
     try {
       await show(await request<Repo>("/repos", source));
     } catch (problem) {
@@ -122,7 +122,11 @@ export function Workspace() {
         repos={repos}
         input={input}
         onInput={setInput}
-        onSubmit={() => void add()}
+        onSubmit={() => void add(input)}
+        onTry={(value) => {
+          setInput(value);
+          void add(value);
+        }}
         onOpenRepo={(repo) => void show(repo)}
         progress={progress}
         error={error}

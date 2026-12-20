@@ -26,6 +26,7 @@ type Props = {
   input: string;
   onInput: (value: string) => void;
   onSubmit: () => void;
+  onTry: (value: string) => void;
   onOpenRepo: (repo: Repo) => void;
   progress: Progress | null;
   error: string | null;
@@ -45,7 +46,7 @@ const NO_SIZE: Record<Repo["status"], string> = {
   not_indexed: "Not indexed yet",
 };
 
-export function StartPage({ repos, input, onInput, onSubmit, onOpenRepo, progress, error }: Props) {
+export function StartPage({ repos, input, onInput, onSubmit, onTry, onOpenRepo, progress, error }: Props) {
   const busy = Boolean(progress);
   return (
     <div className="flex min-h-dvh flex-col">
@@ -98,7 +99,7 @@ export function StartPage({ repos, input, onInput, onSubmit, onOpenRepo, progres
                 key={label}
                 type="button"
                 disabled={busy}
-                onClick={() => onInput(value)}
+                onClick={() => onTry(value)}
                 className="rounded-full border bg-panel px-2.5 py-0.5 font-mono text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2"
               >
                 {label}
