@@ -2,7 +2,7 @@
 "use client";
 
 import { ArrowUp, Check, ChevronDown, Copy, MessageSquare, Square, User } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Answer, sourceLabel } from "@/components/answer";
 import { Steps } from "@/components/steps";
 import { Button } from "@/components/ui/button";
@@ -109,7 +109,12 @@ function SourceCards({ sources, onCite }: { sources: Source[]; onCite: (source: 
   );
 }
 
-export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Source) => void }) {
+/** Lets the workspace send a question in, as quick-open does. */
+export type ChatHandle = { ask: (question: string) => void };
+
+type ChatProps = { repoId: string; onCite: (source: Source) => void; ref?: Ref<ChatHandle> };
+
+export function Chat({ repoId, onCite, ref }: ChatProps) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
   const [threadNote, setThreadNote] = useState<string | null>(null);
@@ -213,6 +218,12 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
   const submit = () => {
     if (question.trim() && !busy) void ask(question.trim());
   };
+
+  useImperativeHandle(ref, () => ({
+    ask: (text: string) => {
+      if (text.trim() && !busy) void ask(text.trim());
+    },
+  }));
 
   return (
     <section aria-label="Chat" className="flex h-full min-h-0 flex-col">

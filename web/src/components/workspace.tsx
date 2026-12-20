@@ -1,13 +1,14 @@
 // web/src/components/workspace.tsx
 "use client";
 
-import { RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { RefreshCw, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Account } from "@/components/account";
 import { Brand } from "@/components/brand";
-import { Chat } from "@/components/chat";
+import { Chat, type ChatHandle } from "@/components/chat";
 import { CodeViewer, type Target } from "@/components/code-viewer";
 import { FileTree } from "@/components/file-tree";
+import { QuickOpen } from "@/components/quick-open";
 import { StartPage, repoSize, type Progress } from "@/components/start-page";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -35,12 +36,28 @@ export function Workspace() {
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [pane, setPane] = useState<Pane>("chat");
+  const [finding, setFinding] = useState(false);
+  const chat = useRef<ChatHandle>(null);
+  const repoOpen = open !== null;
 
   useEffect(() => {
     request<Repo[]>("/repos", undefined, "GET")
       .then(setRepos)
       .catch((problem: Error) => setError(problem.message));
   }, []);
+
+  // Ctrl K (Cmd K on a Mac) opens quick-open while a repository is open.
+  useEffect(() => {
+    if (!repoOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setFinding(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [repoOpen]);
 
   /** Indexes the repo if needed (or again when asked), then loads its file list. */
   async function show(repo: Repo, reindex = false) {
@@ -135,7 +152,17 @@ export function Workspace() {
           {statusLabel(open.repo.status)}
           {size ? ` · ${size}` : ""}
         </span>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          aria-label="Search files or ask a question (Ctrl K)"
+          onClick={() => setFinding(true)}
+          className="ml-auto flex shrink-0 items-center gap-2 rounded-lg border bg-panel-2 px-2.5 py-1.5 text-[0.8125rem] text-faint hover:border-input hover:text-muted-foreground focus-visible:outline-2 md:w-72"
+        >
+          <Search aria-hidden className="size-3.5" />
+          <span className="hidden md:inline">Search files or ask a question</span>
+          <kbd className="kbd ml-auto hidden md:inline-block">Ctrl K</kbd>
+        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Account />
           <Button variant="ghost" size="sm" disabled={Boolean(progress)} onClick={() => void show(open.repo, true)}>
             <RefreshCw aria-hidden />
@@ -167,9 +194,20 @@ export function Workspace() {
           <CodeViewer repoId={open.repo.id} target={target} />
         </div>
         <div className={`min-h-0 min-w-0 border-l bg-panel ${pane === "chat" ? "" : "hidden"} lg:block`}>
-          <Chat key={open.repo.id} repoId={open.repo.id} onCite={cite} />
+          <Chat key={open.repo.id} ref={chat} repoId={open.repo.id} onCite={cite} />
         </div>
       </div>
+
+      <QuickOpen
+        open={finding}
+        paths={open.files.map((file) => file.path)}
+        onClose={() => setFinding(false)}
+        onOpenFile={(path) => openFile(path)}
+        onAsk={(question) => {
+          setPane("chat");
+          chat.current?.ask(question);
+        }}
+      />
     </main>
   );
 }
