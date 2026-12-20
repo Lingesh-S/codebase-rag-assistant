@@ -138,12 +138,19 @@
     @apply inline-block rounded border border-b-2 px-1 font-sans text-[0.6875rem] leading-4 text-muted-foreground;
   }
 
-  .source-row {
-    @apply flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus-visible:outline-2 disabled:opacity-50;
+  .source-card {
+    @apply flex w-full items-center gap-2.5 rounded-lg border bg-panel-2 px-2.5 py-1.5 text-left hover:border-input focus-visible:outline-2 disabled:opacity-50;
+  }
+  .source-card:hover .cite-number {
+    @apply bg-primary text-primary-foreground;
   }
 
-  .suggestion {
-    @apply -mx-2 rounded-md px-2 py-1 text-left text-primary hover:bg-muted focus-visible:outline-2;
+  .chip {
+    @apply rounded-full border bg-panel-2 px-3 py-1 text-left text-[0.8125rem] text-muted-foreground hover:border-input hover:text-foreground focus-visible:outline-2;
+  }
+
+  .send-button {
+    @apply grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40;
   }
 
   .step {
@@ -152,7 +159,7 @@
 
   .cite,
   .cite-number {
-    @apply inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-secondary px-1 text-xs font-semibold tabular-nums;
+    @apply inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded-[5px] bg-primary-soft px-1 text-[0.6875rem] font-semibold text-primary tabular-nums transition-colors;
   }
 
   .cite {

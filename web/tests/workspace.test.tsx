@@ -92,6 +92,30 @@ describe("Workspace", () => {
     expect(await screen.findByLabelText("Folder path or GitHub URL")).toBeTruthy();
   });
 
+  it("sums up the steps, names the model and time, and copies the answer", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    vi.stubGlobal("fetch", fakeApi(answer));
+    await openRepo();
+    ask("How are passwords hashed?");
+    expect(await screen.findByText(/^Agent · \d+(\.\d)? s$/)).toBeTruthy();
+    expect(screen.getByText("Searched the code")).toBeTruthy();
+    expect(screen.getByText("m")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy answer" }));
+    expect(writeText).toHaveBeenCalledWith("PBKDF2 is used [1].");
+  });
+
+  it("asks in quick mode when Quick is chosen", async () => {
+    const calls: Calls = [];
+    vi.stubGlobal("fetch", fakeApi(answer, () => undefined, calls));
+    await openRepo();
+    fireEvent.click(screen.getByRole("radio", { name: "Quick" }));
+    ask("Anything?");
+    await screen.findByText(/PBKDF2 is used/);
+    const chat = calls.find((c) => c.url === "/api/repos/r1/chat");
+    expect(JSON.parse(String(chat?.init?.body)).mode).toBe("oneshot");
+  });
+
   it("shows why an answer failed and lets the question be asked again", async () => {
     vi.stubGlobal("fetch", fakeApi('event: error\ndata: {"message":"model crashed"}'));
     await openRepo();

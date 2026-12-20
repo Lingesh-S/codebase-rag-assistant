@@ -1,11 +1,15 @@
 // web/src/components/chat.tsx
 "use client";
 
+import { ArrowUp, Check, ChevronDown, Copy, MessageSquare, Square, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Answer, sourceLabel } from "@/components/answer";
+import { Steps } from "@/components/steps";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { Segmented } from "@/components/ui/segmented";
 import { ApiError, request, streamChat, type ChatRequest, type Source, type Thread, type ThreadSummary } from "@/lib/api";
+
+type Mode = ChatRequest["mode"];
 
 type Turn = {
   question: string;
@@ -15,19 +19,80 @@ type Turn = {
   model: string | null;
   error: string | null;
   running: boolean;
+  mode: Mode | null; // null for turns reopened from a saved thread
+  startedAt: number;
+  elapsed: number | null; // seconds from sending the question to the end of the answer
 };
+
+const MODES: { value: Mode; label: string }[] = [
+  { value: "agent", label: "Agent" },
+  { value: "oneshot", label: "Quick" },
+];
+
+const IDEAS = ["What does this project do?", "Where does execution start?", "How are errors handled?"];
+
+const blank = { steps: [], answer: "", sources: [], model: null, error: null, running: false, mode: null, startedAt: 0, elapsed: null };
 
 /** A saved thread's messages as the turns this view shows: each question with the answer that followed it. */
 function savedTurns(thread: Thread): Turn[] {
   const turns: Turn[] = [];
   for (const message of thread.messages) {
     if (message.role === "user") {
-      turns.push({ question: message.content, steps: [], answer: "", sources: [], model: null, error: null, running: false });
+      turns.push({ ...blank, question: message.content });
     } else if (turns.length) {
       Object.assign(turns[turns.length - 1], { answer: message.content, sources: message.sources });
     }
   }
   return turns;
+}
+
+function CopyAnswer({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={copied ? "Copied" : "Copy answer"}
+      title={copied ? "Copied" : "Copy answer"}
+      className="ml-auto rounded-md p-1 text-faint hover:bg-muted hover:text-foreground focus-visible:outline-2"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      {copied ? <Check aria-hidden className="size-3.5 text-ok" /> : <Copy aria-hidden className="size-3.5" />}
+    </button>
+  );
+}
+
+function SourceCards({ sources, onCite }: { sources: Source[]; onCite: (source: Source) => void }) {
+  return (
+    <section aria-label="Sources">
+      <h4 className="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-faint uppercase">Sources</h4>
+      <ol className="space-y-1">
+        {sources.map((source) => (
+          <li key={source.n}>
+            <button
+              type="button"
+              className="source-card"
+              title={sourceLabel(source)}
+              onClick={() => onCite(source)}
+            >
+              <span className="cite-number">{source.n}</span>
+              <span className="min-w-0 truncate">
+                <span className="font-mono text-xs">{source.source}</span>
+                {source.symbol ? <span className="ml-2 text-xs text-faint">{source.symbol}</span> : null}
+              </span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+                {source.start_line === source.end_line ? source.start_line : `${source.start_line}–${source.end_line}`}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
 }
 
 export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Source) => void }) {
@@ -37,7 +102,7 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
   const [threadNote, setThreadNote] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
-  const [mode, setMode] = useState<ChatRequest["mode"]>("agent");
+  const [mode, setMode] = useState<Mode>("agent");
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const busy = turns.at(-1)?.running ?? false;
@@ -104,11 +169,13 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
         { role: "user" as const, content: turn.question },
         { role: "assistant" as const, content: turn.answer },
       ]);
-    const fresh: Turn = { question: text, steps: [], answer: "", sources: [], model: null, error: null, running: true };
+    const startedAt = performance.now();
+    const fresh: Turn = { ...blank, question: text, running: true, mode, startedAt };
     setTurns((all) => [...all, fresh]);
     setQuestion("");
     const update = (change: (turn: Turn) => Partial<Turn>) =>
       setTurns((all) => all.map((turn, i) => (i === all.length - 1 ? { ...turn, ...change(turn) } : turn)));
+    const finish = (change: Partial<Turn>) => update(() => ({ running: false, elapsed: (performance.now() - startedAt) / 1000, ...change }));
 
     const controller = new AbortController();
     abort.current = controller;
@@ -120,11 +187,11 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
         else if (event.event === "token") update((turn) => ({ answer: turn.answer + event.data.text }));
         else if (event.event === "done") update(() => ({ model: event.data.model }));
       }
-      update(() => ({ running: false }));
+      finish({});
       if (threads !== null) void loadThreads();
     } catch (error) {
       const stopped = controller.signal.aborted;
-      update(() => ({ running: false, error: stopped ? "Stopped." : (error as Error).message }));
+      finish({ error: stopped ? "Stopped." : (error as Error).message });
     }
   }
 
@@ -134,42 +201,49 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
 
   return (
     <section aria-label="Chat" className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 px-4 pt-3 text-sm">
+      <div className="flex min-h-11 items-center gap-2 border-b px-3 py-2 text-sm">
         {threads !== null ? (
           <>
-            <select
-              aria-label="Saved threads"
-              className="min-w-0 flex-1 truncate rounded-md border border-border bg-background px-2 py-1"
-              value={threadId ?? ""}
-              disabled={busy}
-              onChange={(event) => void openThread(event.target.value)}
-            >
-              <option value="">New conversation</option>
-              {threads.map((thread) => (
-                <option key={thread.id} value={thread.id}>
-                  {thread.title || "Untitled"}
-                </option>
-              ))}
-            </select>
+            <div className="relative min-w-0 flex-1">
+              <select
+                aria-label="Saved threads"
+                className="w-full appearance-none truncate rounded-md border bg-panel-2 py-1 pr-7 pl-2.5 text-[0.8125rem] hover:border-input focus-visible:outline-2 disabled:opacity-60"
+                value={threadId ?? ""}
+                disabled={busy}
+                onChange={(event) => void openThread(event.target.value)}
+              >
+                <option value="">New conversation</option>
+                {threads.map((thread) => (
+                  <option key={thread.id} value={thread.id}>
+                    {thread.title || "Untitled"}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-faint" />
+            </div>
             {threadId ? (
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void openThread("")}>
                 New
               </Button>
             ) : null}
           </>
-        ) : threadNote ? (
-          <p className="text-muted-foreground">{threadNote}</p>
-        ) : null}
+        ) : (
+          <p className="text-[0.8125rem] text-muted-foreground">{threadNote ?? "Conversation"}</p>
+        )}
       </div>
-      <div ref={log} className="min-h-0 flex-1 space-y-7 overflow-auto px-4 py-4" aria-live="polite">
+
+      <div ref={log} className="min-h-0 flex-1 space-y-6 overflow-auto px-4 py-4" aria-live="polite">
         {turns.length === 0 ? (
-          <div className="space-y-2 text-muted-foreground">
-            <h2 className="text-base font-semibold text-foreground">Ask about this code</h2>
-            <p>Answers cite the lines they rest on. Click a citation to open them.</p>
-            <ul className="space-y-1 pt-1">
-              {["What does this project do?", "Where does execution start?", "How are errors handled?"].map((idea) => (
+          <div className="space-y-3 pt-2">
+            <MessageSquare aria-hidden className="size-6 text-faint" strokeWidth={1.5} />
+            <div>
+              <h2 className="font-semibold">Ask about this code</h2>
+              <p className="text-muted-foreground">Answers cite the lines they rest on. Click a citation to open them.</p>
+            </div>
+            <ul className="flex flex-wrap gap-2 pt-1">
+              {IDEAS.map((idea) => (
                 <li key={idea}>
-                  <button type="button" className="suggestion" onClick={() => void ask(idea)}>
+                  <button type="button" className="chip" onClick={() => void ask(idea)}>
                     {idea}
                   </button>
                 </li>
@@ -179,78 +253,72 @@ export function Chat({ repoId, onCite }: { repoId: string; onCite: (source: Sour
         ) : null}
         {turns.map((turn, i) => (
           <article key={i} className="space-y-3">
-            <h3 className="rounded-lg bg-muted px-3 py-2 font-medium whitespace-pre-wrap">{turn.question}</h3>
-            {turn.steps.length ? (
-              <ul aria-label="Steps" className="space-y-0.5 text-sm text-muted-foreground">
-                {turn.steps.map((step, j) => (
-                  <li key={j} className="step">
-                    {step}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            <h3 className="flex items-start gap-2.5 font-medium whitespace-pre-wrap">
+              <span aria-hidden className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
+                <User className="size-3" />
+              </span>
+              <span className="min-w-0">{turn.question}</span>
+            </h3>
+            {turn.steps.length ? <Steps labels={turn.steps} running={turn.running} /> : null}
             <Answer text={turn.answer} sources={turn.sources} onCite={onCite} />
             {turn.running && !turn.answer ? <p className="animate-pulse text-sm text-muted-foreground">Working…</p> : null}
             {turn.error ? (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-sm text-destructive">
                 {turn.error}
               </p>
             ) : null}
-            {turn.sources.length ? (
-              <ol aria-label="Sources" className="space-y-0.5">
-                {turn.sources.map((source) => (
-                  <li key={source.n}>
-                    <button type="button" className="source-row" title={sourceLabel(source)} onClick={() => onCite(source)}>
-                      <span className="cite-number">{source.n}</span>
-                      <span className="truncate">{source.source}</span>
-                      <span className="shrink-0 text-muted-foreground">
-                        {source.start_line}–{source.end_line}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
+            {turn.sources.length ? <SourceCards sources={turn.sources} onCite={onCite} /> : null}
+            {!turn.running && turn.answer ? (
+              <footer className="flex items-center gap-2 text-xs text-faint">
+                {turn.model ? <span className="badge font-mono">{turn.model}</span> : null}
+                {turn.mode && turn.elapsed !== null ? (
+                  <span className="tabular-nums">
+                    {turn.mode === "agent" ? "Agent" : "Quick"} · {turn.elapsed.toFixed(1)} s
+                  </span>
+                ) : null}
+                <CopyAnswer text={turn.answer} />
+              </footer>
             ) : null}
-            {turn.model ? <p className="text-xs text-muted-foreground">Answered by {turn.model}</p> : null}
           </article>
         ))}
       </div>
 
       <form
-        className="space-y-2 p-3"
+        className="border-t p-3"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
       >
-        <Textarea
-          aria-label="Question"
-          placeholder="Ask about the code"
-          className="max-h-40 min-h-16 resize-none bg-background"
-          value={question}
-          disabled={busy}
-          onChange={(event) => setQuestion(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-sm text-muted-foreground">
-            <input type="checkbox" checked={mode === "agent"} onChange={(e) => setMode(e.target.checked ? "agent" : "oneshot")} />
-            Let the model explore files
-          </label>
-          {busy ? (
-            <Button type="button" variant="outline" onClick={() => abort.current?.abort()}>
-              Stop
-            </Button>
-          ) : (
-            <Button type="submit" disabled={!question.trim()}>
-              Ask
-            </Button>
-          )}
+        <div className="rounded-xl border bg-panel-2 p-2 focus-within:border-primary focus-within:shadow-[0_0_0_3px_var(--primary-soft)]">
+          <textarea
+            aria-label="Question"
+            placeholder={turns.length ? "Ask a follow-up…" : "Ask about the code…"}
+            rows={2}
+            className="block max-h-40 min-h-11 w-full resize-none bg-transparent px-1.5 py-1 outline-none placeholder:text-faint disabled:opacity-60"
+            value={question}
+            disabled={busy}
+            onChange={(event) => setQuestion(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="mt-1.5 flex items-center gap-2">
+            <Segmented label="Answer mode" value={mode} options={MODES} onChange={setMode} disabled={busy} />
+            <span className="ml-auto hidden text-[0.6875rem] text-faint sm:inline">Enter to send · Shift+Enter for a new line</span>
+            {busy ? (
+              <button type="button" aria-label="Stop" title="Stop" className="send-button" onClick={() => abort.current?.abort()}>
+                <Square aria-hidden className="size-3 fill-current" />
+              </button>
+            ) : (
+              <button type="submit" aria-label="Ask" title="Ask" className="send-button" disabled={!question.trim()}>
+                <ArrowUp aria-hidden className="size-4" />
+              </button>
+            )}
+          </div>
         </div>
       </form>
     </section>
