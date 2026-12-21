@@ -26,6 +26,7 @@ Explore your own project files with natural language queries — understand, deb
 - **MCP** — a Model Context Protocol server, so Claude Code, Cursor and other MCP clients can search and read the index
 - **fastembed** — ONNX embedding and reranking models on CPU, no PyTorch needed
 - **rank-bm25** — keyword search with a code-aware tokenizer
+- **Langfuse** — optional traces of every answer, sent over OpenTelemetry
 - **LangChain** — document model and language-aware text splitters
 - **LLM providers** — Hugging Face Inference Providers, Anthropic Claude, or a local Ollama model
 
@@ -75,6 +76,7 @@ codebase-rag-assistant/
 │   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep, find_references, who_calls
 │   ├── generator.py         # prompts + Hugging Face / Anthropic / Ollama clients
 │   ├── wiki.py              # generated repo wiki: one page per module, diagrams, summaries
+│   ├── tracing.py           # Langfuse traces of retrieval, tool calls and model calls
 │   └── main.py              # terminal CLI
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
 ├── utils/chunker.py         # AST / tree-sitter / language-aware chunking with line numbers
@@ -209,6 +211,18 @@ Chats in the web app are saved as threads per repository and can be reopened fro
 
 The wiki goes to `.repos/wiki/<name>` (set `RAG_WIKI_DIR` or `--out` to change it), outside the indexed repo and outside git. Pick the model with `--provider` and `--model`, or `--provider none` for pages without summaries.
 
+**Tracing (Langfuse)**
+
+With a [Langfuse](https://langfuse.com) project's keys set, every chat, search, tool call and wiki run is sent there as a trace: the retrieval with the passages and scores it returned, each tool call with its arguments and result, and each model call with its messages, reply, time to first token and token counts (when the provider reports them). Answers in one saved thread share a Langfuse session.
+
+```bash
+# LANGFUSE_PUBLIC_KEY=pk-lf-...
+# LANGFUSE_SECRET_KEY=sk-lf-...
+# LANGFUSE_BASE_URL=https://cloud.langfuse.com   # the default (EU); use your region's or self-hosted address
+```
+
+Tracing is off unless both keys are set. Traces contain the questions, the answers and the code passages the model read, private repositories included, so point it at a Langfuse project you trust with that code. Spans are sent in the background and an unreachable server never fails or delays an answer. The CLI, the in-process Streamlit app and the MCP server are traced the same way.
+
 **Code graph (Postgres)**
 
 Indexing also records where every function, class and method is defined and what each file calls and imports (Python with `ast`, 11 other languages with tree-sitter). The two graph endpoints above answer "where is X defined" and "who calls X" from that record instead of by text similarity. Names are matched by their last part, so `total` and `Cart.total` both find calls of a method called `total` (and `json.load` counts as a call of `load`).
@@ -306,6 +320,8 @@ The same files are available over HTTP: `GET /repos/{id}/files` lists what the i
 | `RAG_API_URL` | unset | Makes the Streamlit app and the MCP server index and answer through a running API instead of in their own process; also tells the Next.js app where the API is |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | Turn on GitHub sign-in and private repositories (see above) |
 | `GITHUB_REDIRECT_URI` | `http://127.0.0.1:3000/api/auth/github/callback` | The callback URL registered with the OAuth app; cookies are marked Secure when it is `https` |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | unset | Turn on tracing to Langfuse when both are set (see above) |
+| `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | The Langfuse server traces go to (`LANGFUSE_HOST` works too) |
 | `RAG_WARM_UP` | `1` | `0` skips loading the embedding model and the Ollama model at startup |
 | `HF_MODEL`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `OLLAMA_MODEL`, `OLLAMA_HOST` | see `.env.example` | Provider overrides |
 
@@ -346,6 +362,15 @@ With `qwen3.5:4b` on Ollama (RTX 4050 laptop):
 |---|---|---|---|
 | One-shot retrieval | 0.62 | 0.63 | 17.4 |
 | **Agent (default)** | **0.90** | **0.82** | **13.3** |
+
+**On every push.** CI runs both evals without a language model and fails when a score drops below its floor:
+
+```bash
+python evaluation/evaluate_retrieval.py --no-rerank --min-hit1 0.95 --min-mrr 0.975
+python evaluation/evaluate_answers.py --provider retrieval --min-recall 0.6 --min-validity 0.45
+```
+
+`--provider retrieval` replaces the model with fixed rules: look up the code names in the question in the graph, search for the question, and cite every passage that comes back. The scores therefore measure retrieval, the graph tools and the citation numbering, not how well a model writes, and they are lower than a real model's because nothing is filtered out: currently 0.67 file recall and 0.53 valid citations for the agent, 0.74 and 0.50 for one-shot. `--index-dir` keeps the indexes between runs, so only changed files are embedded again.
 
 ---
 
