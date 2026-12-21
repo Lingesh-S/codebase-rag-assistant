@@ -35,6 +35,34 @@ jobs:
       - name: Test
         run: pytest
 
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.cache/evals/models
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      # The embedding model and the last run's indexes: only files that changed since are embedded again.
+      - uses: actions/cache@v6
+        with:
+          path: .cache/evals
+          key: evals-${{ github.sha }}
+          restore-keys: evals-
+      - name: Retrieval benchmark
+        run: python evaluation/evaluate_retrieval.py --no-rerank --min-hit1 0.95 --min-mrr 0.975
+      # No model runs here: the answers cite whatever retrieval and the tools return.
+      - name: Answer evals
+        run: >-
+          python evaluation/evaluate_answers.py --provider retrieval --index-dir .cache/evals/index
+          --min-recall 0.6 --min-validity 0.45
+
   web:
     runs-on: ubuntu-latest
     defaults:
