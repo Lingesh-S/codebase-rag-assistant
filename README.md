@@ -370,7 +370,7 @@ python evaluation/evaluate_retrieval.py --no-rerank --min-hit1 0.95 --min-mrr 0.
 python evaluation/evaluate_answers.py --provider retrieval --min-recall 0.6 --min-validity 0.45
 ```
 
-`--provider retrieval` replaces the model with fixed rules: look up the code names in the question in the graph, search for the question, and cite every passage that comes back. The scores therefore measure retrieval, the graph tools and the citation numbering, not how well a model writes, and they are lower than a real model's because nothing is filtered out: currently 0.67 file recall and 0.53 valid citations for the agent, 0.74 and 0.50 for one-shot. `--index-dir` keeps the indexes between runs, so only changed files are embedded again.
+`--provider retrieval` replaces the model with fixed rules: look up the code names in the question in the graph, search for the question, and cite every passage that comes back. The scores therefore measure retrieval, the graph tools and the citation numbering, not how well a model writes, and they are lower than a real model's because nothing is filtered out: about 0.7 file recall and 0.5 valid citations in both modes. They move a little with every change, because this repository is part of what is searched. `--index-dir` keeps the indexes between runs, so only changed files are embedded again.
 
 ---
 
