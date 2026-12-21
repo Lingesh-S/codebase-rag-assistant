@@ -24,3 +24,7 @@ tree-sitter-language-pack>=1.25,<2  # structure-aware chunks for non-Python lang
 huggingface_hub>=1.0,<3
 anthropic>=2.3,<3
 ollama>=0.6,<1
+
+# Tracing to Langfuse over OpenTelemetry, used when LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are set
+opentelemetry-sdk>=1.45,<2
+opentelemetry-exporter-otlp-proto-http>=1.45,<2

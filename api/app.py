@@ -25,9 +25,10 @@ from api.threads import MemoryThreads, PostgresThreads, open_threads
 from embeddings.embedder import get_embedding_model
 from loaders.code_loader import read_text
 from loaders.github import parse_github_url
+from rag_pipeline import tracing
 from rag_pipeline.agent import SEARCH_K, ToolError, agent_events, run_tool
 from rag_pipeline.generator import LLM, available_providers, get_llm
-from rag_pipeline.pipeline import PROJECT_ROOT, RAGPipeline, RAGSettings, Sources, Step, Token
+from rag_pipeline.pipeline import PROJECT_ROOT, RAGPipeline, RAGSettings, Sources, Step, Token, answer_text
 from rag_pipeline.wiki import build_wiki, github_base, wiki_dir
 from utils.chunker import chunk_body
 from vectorstore.vector_store import StoredChunk
@@ -168,6 +169,7 @@ def create_app(  # noqa: PLR0913, PLR0915, PLR0917 (one function registers every
         yield
         jobs.shutdown()
         wiki_jobs.shutdown()
+        tracing.flush()
 
     app = FastAPI(title="Codebase RAG Assistant", version="0.2.0", lifespan=lifespan)
 
@@ -398,6 +400,10 @@ def create_app(  # noqa: PLR0913, PLR0915, PLR0917 (one function registers every
             events = agent_events(rag, body.question, llm, history, body.k, body.rerank)
         else:
             events = rag.answer_events(body.question, llm, history, body.rewrite_followups, body.k, body.rerank)
+        # A thread's answers share a Langfuse session, so a whole conversation can be read together.
+        events = tracing.stream(
+            "chat", events, answer_text, kind="chain", input=body.question, session_id=body.thread_id
+        )
         return EventSourceResponse(sse_answer(events, llm, on_done))
 
     def find_thread(thread_id: str, session: Session | None, repo_id: str | None = None):

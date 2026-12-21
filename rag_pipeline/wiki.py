@@ -31,7 +31,8 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 from graph.store import MemoryGraph, RefHit, SymbolHit, short_name  # noqa: E402
 from loaders.code_loader import load_codebase  # noqa: E402
 from loaders.github import RepoRef, clone_or_update, parse_github_url  # noqa: E402
-from rag_pipeline.generator import LLM, PROVIDERS, available_providers, get_llm  # noqa: E402
+from rag_pipeline import tracing  # noqa: E402
+from rag_pipeline.generator import LLM, PROVIDERS, available_providers, get_llm, stream_reply  # noqa: E402
 from rag_pipeline.pipeline import PROJECT_ROOT  # noqa: E402
 from utils.graph import extract_graph  # noqa: E402
 
@@ -149,7 +150,7 @@ def summarise(llm: LLM, path: str, symbols: list[SymbolHit], code: str) -> str:
     names = ", ".join(f"{s.name} ({s.kind})" for s in symbols[:40])
     prompt = f"Module {path}\nDefinitions: {names}\n\n```\n{code[:MAX_CODE_CHARS]}\n```"
     text = "".join(
-        llm.stream(SUMMARY_SYSTEM, [{"role": "user", "content": prompt}], max_tokens=400, effort="low")
+        stream_reply(llm, SUMMARY_SYSTEM, [{"role": "user", "content": prompt}], max_tokens=400, effort="low")
     ).strip()
     if not text:
         raise ValueError("the model returned no text")
@@ -195,14 +196,15 @@ def build_wiki(
     shutil.rmtree(out / "modules", ignore_errors=True)
     result = WikiResult(out, ["index.md"])
     summaries = {}
-    for number, module in enumerate(modules, 1):
-        report(f"Summarising {module}", number, len(modules))
-        summaries[module] = None
-        if llm is not None:
-            try:
-                summaries[module] = summarise(llm, module, by_module[module], read_module(root, module))
-            except Exception:  # one bad reply must not lose the rest of the wiki
-                result.failed.append(module)
+    with tracing.span("wiki", "chain", {"folder": root.name, "modules": len(modules)}):
+        for number, module in enumerate(modules, 1):
+            report(f"Summarising {module}", number, len(modules))
+            summaries[module] = None
+            if llm is not None:
+                try:
+                    summaries[module] = summarise(llm, module, by_module[module], read_module(root, module))
+                except Exception:  # one bad reply must not lose the rest of the wiki
+                    result.failed.append(module)
     for module in modules:
         uses = Counter({t: c for (u, t), c in edges.items() if u == module})
         used_by = Counter({u: c for (u, t), c in edges.items() if t == module})
