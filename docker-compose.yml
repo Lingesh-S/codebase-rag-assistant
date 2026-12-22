@@ -1,0 +1,141 @@
+# The whole app on one machine: web, API, index worker, Qdrant, Redis and Postgres.
+#
+#   docker compose up -d --build        # then open http://127.0.0.1:3000
+#
+# The web app and the API listen on 127.0.0.1 only; the stores are reachable from the compose network alone.
+# Folders to index are mounted read-only at /workspace (RAG_WORKSPACE, default ./sample_codebase); GitHub
+# repos are cloned into the repos volume. The model is the Ollama on this machine (see README, Deploy).
+
+x-python: &python
+  build:
+    context: .
+    dockerfile: Dockerfile
+  environment: &python-env
+    RAG_VECTOR_STORE: qdrant
+    QDRANT_URL: http://qdrant:6333
+    REDIS_URL: redis://redis:6379
+    RAG_DATABASE_URL: postgresql://rag:${POSTGRES_PASSWORD:-rag}@postgres:5432/rag
+    RAG_REPO_CACHE: /data/repos
+    RAG_ALLOWED_ROOT: /workspace
+    # Not OLLAMA_HOST: compose reads .env, where that names the host's own 127.0.0.1
+    OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
+    OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b}
+    HF_TOKEN: ${HF_TOKEN:-}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+    GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+    LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+    LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+  volumes:
+    - repos:/data/repos
+    - models:/data/models
+    - ${RAG_WORKSPACE:-./sample_codebase}:/workspace:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  depends_on:
+    qdrant:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  web:
+    build:
+      context: web
+      dockerfile: Dockerfile
+    environment:
+      RAG_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:${RAG_WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  api:
+    <<: *python
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    environment:
+      <<: *python-env
+      GITHUB_REDIRECT_URI: http://127.0.0.1:${RAG_WEB_PORT:-3000}/api/auth/github/callback
+    ports:
+      - "127.0.0.1:${RAG_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *python
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    # arq writes a health key to Redis while the worker runs; the first start downloads the embedding model.
+    healthcheck:
+      test: ["CMD", "arq", "--check", "api.worker.WorkerSettings"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      # the image has no curl; an open port means the HTTP API is up
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.10.3-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18.7-alpine3.25
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}  # never published: only the API and the worker reach it
+      POSTGRES_DB: rag
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  repos:
+  models:
+  qdrant_data:
+  redis_data:
+  postgres_data:
