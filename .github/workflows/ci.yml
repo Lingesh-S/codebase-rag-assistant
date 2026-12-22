@@ -63,6 +63,37 @@ jobs:
           python evaluation/evaluate_answers.py --provider retrieval --index-dir .cache/evals/index
           --min-recall 0.6 --min-validity 0.45
 
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build images
+        run: docker compose build
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 600
+      # No model here: index the mounted sample and search it through the web app's proxy to the API.
+      - name: Index and search through the web app
+        run: |
+          api=http://127.0.0.1:3000/api
+          id=$(curl -sf -X POST $api/repos -H 'content-type: application/json' -d '{"path": "/workspace"}' | jq -r .id)
+          job=$(curl -sf -X POST $api/repos/$id/index | jq -r .id)
+          for _ in $(seq 120); do
+            status=$(curl -sf $api/jobs/$job | jq -r .status)
+            [ "$status" = queued ] || [ "$status" = running ] || break
+            sleep 2
+          done
+          echo "index job: $status"; test "$status" = done
+          curl -sf -X POST $api/repos/$id/search -H 'content-type: application/json' \
+            -d '{"query": "hash a password"}' | tee search.json | jq -r '.[].source'
+          jq -e 'map(.source) | index("inventory/auth.py") != null' search.json
+      - name: Logs
+        if: always()
+        run: docker compose ps && docker compose logs --tail 80
+      - name: Stop
+        if: always()
+        run: docker compose down -v
+
   web:
     runs-on: ubuntu-latest
     defaults:
