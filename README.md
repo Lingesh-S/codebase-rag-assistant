@@ -91,6 +91,8 @@ codebase-rag-assistant/
 ├── tests/                   # pytest suite
 ├── sample_codebase/         # demo project used by the app, tests and evaluation
 ├── docker-compose.dev.yml   # Qdrant, Redis and Postgres for local development
+├── docker-compose.yml       # the whole app: web, API, worker, Qdrant, Redis, Postgres
+├── Dockerfile               # API and worker images (targets api and worker); web/Dockerfile for the app
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -383,6 +385,33 @@ pytest -m slow      # end-to-end tests with the real models, and the worker on R
 ruff check .        # lint (rules in ruff.toml)
 ruff format .       # format to the project style (120-character lines)
 ```
+
+---
+
+## 🐳 Deploy with Docker Compose
+
+`docker-compose.yml` runs the whole app on one machine: the Next.js app, the API, the index worker, Qdrant, Redis and
+Postgres, each with a health check and its data in a named volume.
+
+```bash
+docker compose up -d --build    # first build takes a few minutes; then open http://127.0.0.1:3000
+docker compose ps               # every service should show (healthy)
+docker compose logs -f api worker
+docker compose down             # stop; add -v to also delete the indexes, clones and database
+```
+
+- The app is on `127.0.0.1:3000` and the API on `127.0.0.1:8000` (for the CLI and the MCP server with
+  `RAG_API_URL`). Qdrant, Redis and Postgres are not published at all; only the API and the worker reach them.
+- Folders to index are mounted read-only at `/workspace`: `RAG_WORKSPACE=/path/to/your/code docker compose up -d`,
+  then open `/workspace` (or a folder inside it) in the app. The default is `./sample_codebase`. GitHub repos are
+  cloned into the `repos` volume, and the embedding model is downloaded once into the `models` volume.
+- The model is the Ollama on the host, reached at `host.docker.internal:11434` (`DOCKER_OLLAMA_HOST` to change it,
+  `OLLAMA_MODEL` for the model, default `qwen3.5:4b`). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0` so
+  containers can reach it. `HF_TOKEN` or `ANTHROPIC_API_KEY` in `.env` or the shell use those providers instead.
+- Optional, as in the sections above: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` for sign-in (callback
+  `http://127.0.0.1:3000/api/auth/github/callback`), `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` for tracing,
+  `POSTGRES_PASSWORD` for the database, `RAG_WEB_PORT` / `RAG_API_PORT` for other ports.
+- Embeddings run on the CPU inside the containers; the first index of a large repo is slower than on a GPU.
 
 ---
 
