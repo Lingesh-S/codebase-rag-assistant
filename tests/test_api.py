@@ -312,6 +312,14 @@ def test_folders_outside_the_allowed_root_are_rejected(client, codebase, tmp_pat
     assert "Only folders inside" in response.json()["detail"]
 
 
+def test_health_names_the_only_folder_that_can_be_indexed(client, tmp_path, monkeypatch):
+    assert client.get("/health").json()["folder"] is None
+
+    monkeypatch.setenv("RAG_ALLOWED_ROOT", str(tmp_path))
+
+    assert client.get("/health").json()["folder"] == str(tmp_path)
+
+
 def test_done_names_the_model_that_answered(client, codebase):
     repo_id = indexed(client, codebase)
 

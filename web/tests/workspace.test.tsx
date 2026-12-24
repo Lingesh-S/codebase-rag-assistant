@@ -69,6 +69,13 @@ function ask(question: string) {
 }
 
 describe("Workspace", () => {
+  it("offers the folder the API is limited to", async () => {
+    const limited = (url: string) => (url === "/api/health" ? Response.json({ status: "ok", folder: "/workspace" }) : undefined);
+    vi.stubGlobal("fetch", fakeApi(answer, limited));
+    render(<Workspace />);
+    expect(await screen.findByRole("button", { name: "/workspace" })).toBeTruthy();
+  });
+
   it("indexes a repo, answers and opens the cited line", async () => {
     vi.stubGlobal("fetch", fakeApi(answer));
     await openRepo();
@@ -160,6 +167,7 @@ describe("Sign-in and saved threads", () => {
     const calls: Calls = [];
     vi.stubGlobal("fetch", fakeApi(answer, () => undefined, calls));
     await openRepo();
+    await screen.findByLabelText("Saved threads"); // the thread list has loaded
     ask("How are passwords hashed?");
     await screen.findByText(/PBKDF2 is used/);
     const chat = calls.find((c) => c.url === "/api/repos/r1/chat");

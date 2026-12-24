@@ -30,6 +30,7 @@ async function waitForJob(job: Job, onProgress: (job: Job) => void): Promise<voi
 
 export function Workspace() {
   const [repos, setRepos] = useState<Repo[]>([]);
+  const [folder, setFolder] = useState<string | null>(null);
   const [open, setOpen] = useState<{ repo: Repo; files: RepoFile[] } | null>(null);
   const [input, setInput] = useState("");
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -44,6 +45,9 @@ export function Workspace() {
     request<Repo[]>("/repos", undefined, "GET")
       .then(setRepos)
       .catch((problem: Error) => setError(problem.message));
+    request<{ folder?: string | null }>("/health")
+      .then((health) => setFolder(health.folder ?? null))
+      .catch(() => {}); // only the example button depends on it
   }, []);
 
   // Ctrl K (Cmd K on a Mac) opens quick-open while a repository is open.
@@ -120,6 +124,7 @@ export function Workspace() {
     return (
       <StartPage
         repos={repos}
+        folder={folder}
         input={input}
         onInput={setInput}
         onSubmit={() => void add(input)}

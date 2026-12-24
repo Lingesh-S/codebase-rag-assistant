@@ -61,6 +61,13 @@ describe("StartPage", () => {
     expect(props.onTry).toHaveBeenCalledWith("https://github.com/pallets/itsdangerous");
   });
 
+  it("offers the server's own folder when only that one can be indexed", () => {
+    const props = page({ repos: [], folder: "/workspace" });
+    expect(screen.queryByRole("button", { name: "sample_codebase" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "/workspace" }));
+    expect(props.onTry).toHaveBeenCalledWith("/workspace");
+  });
+
   it("submits what was typed", () => {
     const props = page({ input: "C:\\code\\shop" });
     fireEvent.click(screen.getByRole("button", { name: "Open repository" }));

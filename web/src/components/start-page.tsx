@@ -8,10 +8,7 @@ import { IndexProgress } from "@/components/index-progress";
 import { StatusDot, statusLabel } from "@/components/ui/status-dot";
 import type { Job, Repo } from "@/lib/api";
 
-const EXAMPLES = [
-  ["pallets/itsdangerous", "https://github.com/pallets/itsdangerous"],
-  ["sample_codebase", "sample_codebase"],
-] as const;
+const EXAMPLE_REPO = ["pallets/itsdangerous", "https://github.com/pallets/itsdangerous"] as const;
 
 const HOW = [
   ["Index", "GPU embeddings; only changed files are indexed again"],
@@ -23,6 +20,7 @@ export type Progress = { name: string; job: Job | null; kind?: Repo["kind"] };
 
 type Props = {
   repos: Repo[];
+  folder?: string | null; // the only folder the API may index, as in the Compose deploy
   input: string;
   onInput: (value: string) => void;
   onSubmit: () => void;
@@ -46,8 +44,10 @@ const NO_SIZE: Record<Repo["status"], string> = {
   not_indexed: "Not indexed yet",
 };
 
-export function StartPage({ repos, input, onInput, onSubmit, onTry, onOpenRepo, progress, error }: Props) {
+export function StartPage({ repos, folder, input, onInput, onSubmit, onTry, onOpenRepo, progress, error }: Props) {
   const busy = Boolean(progress);
+  const local = folder || "sample_codebase";
+  const examples = [EXAMPLE_REPO, [local, local]] as const;
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-12 items-center gap-3 border-b bg-panel px-4">
@@ -94,7 +94,7 @@ export function StartPage({ repos, input, onInput, onSubmit, onTry, onOpenRepo, 
 
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-faint">
             Try
-            {EXAMPLES.map(([label, value]) => (
+            {examples.map(([label, value]) => (
               <button
                 key={label}
                 type="button"

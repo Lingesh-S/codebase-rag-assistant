@@ -207,7 +207,8 @@ def create_app(  # noqa: PLR0913, PLR0915, PLR0917 (one function registers every
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "repos": len(repos.all())}
+        # folder: the only place folders can be indexed from, so a client can offer it; None means anywhere
+        return {"status": "ok", "repos": len(repos.all()), "folder": os.getenv("RAG_ALLOWED_ROOT") or None}
 
     @app.get("/auth/me")
     def me(session: session_dep) -> dict:
