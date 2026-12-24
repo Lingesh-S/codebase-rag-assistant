@@ -70,7 +70,7 @@ services:
       target: api
     environment:
       <<: *python-env
-      GITHUB_REDIRECT_URI: http://127.0.0.1:${RAG_WEB_PORT:-3000}/api/auth/github/callback
+      GITHUB_REDIRECT_URI: ${GITHUB_REDIRECT_URI:-http://127.0.0.1:${RAG_WEB_PORT:-3000}/api/auth/github/callback}
     ports:
       - "127.0.0.1:${RAG_API_PORT:-8000}:8000"
     healthcheck:

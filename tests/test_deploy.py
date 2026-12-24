@@ -104,3 +104,8 @@ def test_secrets_and_local_state_stay_out_of_images(ignore_file):
 
 def test_web_builds_a_standalone_server():
     assert re.search(r"output:\s*\"standalone\"", (ROOT / "web/next.config.ts").read_text(encoding="utf-8"))
+
+
+def test_the_sign_in_callback_can_move_to_a_public_address(compose):
+    callback = env_of(compose["services"]["api"])["GITHUB_REDIRECT_URI"]
+    assert callback.startswith("${GITHUB_REDIRECT_URI:-http://127.0.0.1:")
