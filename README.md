@@ -1,4 +1,7 @@
 # 🧠 Codebase RAG Assistant — AI-Powered Code Explainer
+
+[![CI](https://github.com/Lingesh-S/codebase-rag-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lingesh-S/codebase-rag-assistant/actions/workflows/ci.yml)
+
 A Retrieval-Augmented Generation (RAG) pipeline that ingests, indexes and answers questions about software codebases.
 Explore your own project files with natural language queries — understand, debug, and document your code effortlessly.
 
