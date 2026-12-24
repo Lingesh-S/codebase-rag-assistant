@@ -416,6 +416,27 @@ docker compose down             # stop; add -v to also delete the indexes, clone
   `POSTGRES_PASSWORD` for the database, `RAG_WEB_PORT` / `RAG_API_PORT` for other ports.
 - Embeddings run on the CPU inside the containers; the first index of a large repo is slower than on a GPU.
 
+### Public demo
+
+The ports listen on `127.0.0.1`, so on a server the stack stays private until a reverse proxy with HTTPS points at the
+web app. With [Caddy](https://caddyserver.com), which gets the certificate itself, the whole `Caddyfile` is:
+
+```text
+demo.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+1. Point the domain at the server and open ports 80 and 443 only; leave 3000 and 8000 closed.
+2. In `.env`, set `POSTGRES_PASSWORD` before the first start, and `HF_TOKEN` or `ANTHROPIC_API_KEY` if the server has
+   no GPU for Ollama.
+3. For sign-in, register the OAuth app with `https://demo.example.com/api/auth/github/callback` and set the same address
+   as `GITHUB_REDIRECT_URI`; session cookies are then marked Secure.
+4. Mount only code that visitors may read: `RAG_WORKSPACE` is open to everyone who can reach the page.
+
+The app has no rate limits, and anyone can index public repos and ask questions without signing in. Set a spending limit
+on the model key, or put a password on the proxy (`basic_auth` in Caddy).
+
 ---
 
 ## ☁️ Deploying on Streamlit Community Cloud
