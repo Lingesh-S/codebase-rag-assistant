@@ -6,7 +6,7 @@ python-dotenv>=1.2.4,<2
 fastapi>=0.168.4,<1
 uvicorn>=0.58.0,<1
 arq>=0.28,<0.29  # index worker queue, used when REDIS_URL is set
-redis>=8.2.1,<9
+redis>=5.3,<6
 httpx>=0.29.0,<1  # api.client, used by the CLI with --api and the web app with RAG_API_URL
 mcp>=2.4.0,<3  # MCP server for Claude Code, Cursor and other MCP clients
 
