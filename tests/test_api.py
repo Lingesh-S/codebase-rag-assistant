@@ -312,6 +312,14 @@ def test_folders_outside_the_allowed_root_are_rejected(client, codebase, tmp_pat
     assert "Only folders inside" in response.json()["detail"]
 
 
+def test_health_names_the_only_folder_that_can_be_indexed(client, tmp_path, monkeypatch):
+    assert client.get("/health").json()["folder"] is None
+
+    monkeypatch.setenv("RAG_ALLOWED_ROOT", str(tmp_path))
+
+    assert client.get("/health").json()["folder"] == str(tmp_path)
+
+
 def test_done_names_the_model_that_answered(client, codebase):
     repo_id = indexed(client, codebase)
 
@@ -412,3 +420,42 @@ def test_graph_endpoints_need_an_indexed_repo(client, codebase):
     assert client.get(f"/repos/{repo_id}/symbols/x/callers").status_code == 409
     assert client.get("/repos/nope/symbols/x/callers").status_code == 404
     assert client.get(f"/repos/{repo_id}/symbols").status_code == 422
+
+
+def test_files_lists_what_the_index_holds(client, codebase):
+    repo_id = indexed(client, codebase)
+
+    files = client.get(f"/repos/{repo_id}/files").json()
+
+    paths = [f["path"] for f in files]
+    assert paths == sorted(paths) and paths
+    assert all(f["language"] for f in files)
+    assert ".env" not in paths
+
+
+def test_file_returns_the_whole_text(client, codebase):
+    repo_id = indexed(client, codebase)
+    path = client.get(f"/repos/{repo_id}/files").json()[0]["path"]
+
+    body = client.get(f"/repos/{repo_id}/file", params={"path": path}).json()
+
+    assert body["path"] == path
+    assert body["content"] == (codebase / path).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["../secret.txt", ".env", "no/such/file.py"])
+def test_file_refuses_anything_outside_the_index(client, codebase, path):
+    (codebase / ".env").write_text("TOKEN=abc", encoding="utf-8")
+    (codebase.parent / "secret.txt").write_text("secret", encoding="utf-8")
+    repo_id = indexed(client, codebase)
+
+    response = client.get(f"/repos/{repo_id}/file", params={"path": path})
+
+    assert response.status_code == 404
+    assert "abc" not in response.text and 'secret"' not in response.text
+
+
+def test_files_needs_an_index(client, codebase):
+    repo_id = register(client, codebase)
+
+    assert client.get(f"/repos/{repo_id}/files").status_code == 409

@@ -1,4 +1,7 @@
 # 🧠 Codebase RAG Assistant — AI-Powered Code Explainer
+
+[![CI](https://github.com/Lingesh-S/codebase-rag-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lingesh-S/codebase-rag-assistant/actions/workflows/ci.yml)
+
 A Retrieval-Augmented Generation (RAG) pipeline that ingests, indexes and answers questions about software codebases.
 Explore your own project files with natural language queries — understand, debug, and document your code effortlessly.
 
@@ -26,6 +29,7 @@ Explore your own project files with natural language queries — understand, deb
 - **MCP** — a Model Context Protocol server, so Claude Code, Cursor and other MCP clients can search and read the index
 - **fastembed** — ONNX embedding and reranking models on CPU, no PyTorch needed
 - **rank-bm25** — keyword search with a code-aware tokenizer
+- **Langfuse** — optional traces of every answer, sent over OpenTelemetry
 - **LangChain** — document model and language-aware text splitters
 - **LLM providers** — Hugging Face Inference Providers, Anthropic Claude, or a local Ollama model
 
@@ -66,6 +70,7 @@ Explore your own project files with natural language queries — understand, deb
 ```bash
 codebase-rag-assistant/
 ├── streamlit/app.py         # Streamlit chat UI
+├── web/                     # Next.js app: file tree, code viewer, streamed chat with citations
 ├── api/                     # FastAPI service: repos, index jobs, search, streamed chat
 │   └── worker.py            # arq index worker (used when REDIS_URL is set)
 ├── mcp_server/              # MCP server: index_repo, index_status, search_code, read_file, list_dir, grep, find_references, who_calls
@@ -74,6 +79,7 @@ codebase-rag-assistant/
 │   ├── agent.py             # tool-calling agent: search_code, read_file, list_dir, grep, find_references, who_calls
 │   ├── generator.py         # prompts + Hugging Face / Anthropic / Ollama clients
 │   ├── wiki.py              # generated repo wiki: one page per module, diagrams, summaries
+│   ├── tracing.py           # Langfuse traces of retrieval, tool calls and model calls
 │   └── main.py              # terminal CLI
 ├── loaders/code_loader.py   # file discovery, filtering, notebook + zip support
 ├── utils/chunker.py         # AST / tree-sitter / language-aware chunking with line numbers
@@ -88,6 +94,8 @@ codebase-rag-assistant/
 ├── tests/                   # pytest suite
 ├── sample_codebase/         # demo project used by the app, tests and evaluation
 ├── docker-compose.dev.yml   # Qdrant, Redis and Postgres for local development
+├── docker-compose.yml       # the whole app: web, API, worker, Qdrant, Redis, Postgres
+├── Dockerfile               # API and worker images (targets api and worker); web/Dockerfile for the app
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -177,17 +185,48 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 | `GET /repos/{id}/symbols/{name}/callers` | Every call of that name: file, line and the definition it sits in |
 | `POST /repos/{id}/wiki` | Writes the repo's wiki in the background (a job to poll at `/jobs/{id}`); body `{"provider": "ollama", "model": "..."}` is optional |
 | `GET /repos/{id}/wiki` | The wiki's folder and its pages; `GET /repos/{id}/wiki/{page}` returns one page as Markdown |
-| `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error` |
+| `POST /repos/{id}/chat` | `{"question": "...", "history": [...], "mode": "agent"}`: streams `step`, `sources` and `token` events, then `done` or `error`. Add `"thread_id"` to save the question and answer in a thread |
+| `GET /repos/{id}/threads`, `POST /repos/{id}/threads` | The saved threads for this repo (newest first), or a new one (`{"title": ""}` takes the first question as its title) |
+| `GET /threads/{thread_id}`, `DELETE /threads/{thread_id}` | One thread with its messages and the sources each answer cited, or delete it |
+| `GET /auth/me`, `GET /auth/github/login`, `POST /auth/logout` | GitHub sign-in (see below) |
 
 By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
 The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
+
+**GitHub sign-in, private repositories and saved threads**
+
+With a GitHub OAuth app configured, the web app shows "Sign in with GitHub". Signed in, you can open private repositories you have access to: the API asks GitHub whether the repository is private, clones it with your token and keeps that index for you alone (other users and signed-out visitors get a 404 for it). Public repositories stay shared. The token lives only in the API's memory for the session (8 hours, or until sign-out or a restart): it is never written to disk, to the clone's `.git/config` or to the logs, and the browser only holds a random session id in an HttpOnly cookie. Git gets the token as an HTTP header through the environment, not on the command line.
+
+To set it up, register an OAuth app at GitHub > Settings > Developer settings > OAuth Apps > New OAuth App, with `http://127.0.0.1:3000` as the homepage URL and `http://127.0.0.1:3000/api/auth/github/callback` as the authorization callback URL (the Next.js app forwards it to the API). Then generate a client secret and set:
+
+```bash
+# GITHUB_CLIENT_ID=...
+# GITHUB_CLIENT_SECRET=...
+# GITHUB_REDIRECT_URI=http://127.0.0.1:3000/api/auth/github/callback   # the default; change it for another host
+```
+
+The app asks for the `repo` and `read:user` scopes: GitHub OAuth apps have no read-only scope for private repositories.
+
+Chats in the web app are saved as threads per repository and can be reopened from the picker above the chat, answers and citations included. Threads belong to the signed-in user; with sign-in not configured they belong to the single local user. They are kept in Postgres when `RAG_DATABASE_URL` is set (tables `chat_threads` and `chat_messages`, created on start) and in memory otherwise.
 
 **Repo wiki**
 
 `python -m rag_pipeline.wiki --repo <folder or GitHub URL>` (or `POST /repos/{id}/wiki`) writes one Markdown page per module, meaning each source file that defines something, plus an `index.md`. Every page has a Mermaid diagram of what the module depends on and what uses it, drawn from the code graph; a short summary the LLM writes from the module's code; a table of its definitions; and links to the exact source lines (GitHub blob links for a cloned repo, file links for a folder). The index has a diagram of the whole repo (folders instead of files once there are more than 30 modules). Without a model the pages still list the code and say that no summary was written; a module whose summary fails gets the same note and the rest of the wiki is still written.
 
 The wiki goes to `.repos/wiki/<name>` (set `RAG_WIKI_DIR` or `--out` to change it), outside the indexed repo and outside git. Pick the model with `--provider` and `--model`, or `--provider none` for pages without summaries.
+
+**Tracing (Langfuse)**
+
+With a [Langfuse](https://langfuse.com) project's keys set, every chat, search, tool call and wiki run is sent there as a trace: the retrieval with the passages and scores it returned, each tool call with its arguments and result, and each model call with its messages, reply, time to first token and token counts (when the provider reports them). Answers in one saved thread share a Langfuse session.
+
+```bash
+# LANGFUSE_PUBLIC_KEY=pk-lf-...
+# LANGFUSE_SECRET_KEY=sk-lf-...
+# LANGFUSE_BASE_URL=https://cloud.langfuse.com   # the default (EU); use your region's or self-hosted address
+```
+
+Tracing is off unless both keys are set. Traces contain the questions, the answers and the code passages the model read, private repositories included, so point it at a Langfuse project you trust with that code. Spans are sent in the background and an unreachable server never fails or delays an answer. The CLI, the in-process Streamlit app and the MCP server are traced the same way.
 
 **Code graph (Postgres)**
 
@@ -252,6 +291,23 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 
 ---
 
+### Next.js app
+
+`web/` is a browser app on the API with a file tree, a code viewer and a chat that shows each step the agent takes. Clicking a citation or a source opens the file with the cited lines highlighted. It needs Node 22 or newer.
+
+```bash
+python -m api                # in one terminal
+cd web
+npm install                  # first time only
+npm run dev                  # http://127.0.0.1:3000
+```
+
+Type a folder path on the API's machine or a public GitHub URL to open a repository. The app forwards requests to the API at `RAG_API_URL` (default `http://127.0.0.1:8000`) and listens on `127.0.0.1` only, because the API can read folders on your machine. `npm run build` then `npm start` serves the production build; `npm run lint`, `npm run typecheck` and `npm test` are the checks CI runs.
+
+The same files are available over HTTP: `GET /repos/{id}/files` lists what the index holds and `GET /repos/{id}/file?path=` returns one of those files.
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Default | Purpose |
@@ -266,7 +322,11 @@ Add `-e RAG_API_URL=http://127.0.0.1:8000` before `--` to use a running API. The
 | `REDIS_URL` | unset | Set it to send API index jobs to the worker (`python -m api.worker`); needs `RAG_VECTOR_STORE=qdrant` |
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
 | `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
-| `RAG_API_URL` | unset | Makes the web app and the MCP server index and answer through a running API instead of in their own process |
+| `RAG_API_URL` | unset | Makes the Streamlit app and the MCP server index and answer through a running API instead of in their own process; also tells the Next.js app where the API is |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | Turn on GitHub sign-in and private repositories (see above) |
+| `GITHUB_REDIRECT_URI` | `http://127.0.0.1:3000/api/auth/github/callback` | The callback URL registered with the OAuth app; cookies are marked Secure when it is `https` |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | unset | Turn on tracing to Langfuse when both are set (see above) |
+| `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | The Langfuse server traces go to (`LANGFUSE_HOST` works too) |
 | `RAG_WARM_UP` | `1` | `0` skips loading the embedding model and the Ollama model at startup |
 | `HF_MODEL`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `OLLAMA_MODEL`, `OLLAMA_HOST` | see `.env.example` | Provider overrides |
 
@@ -308,6 +368,15 @@ With `qwen3.5:4b` on Ollama (RTX 4050 laptop):
 | One-shot retrieval | 0.62 | 0.63 | 17.4 |
 | **Agent (default)** | **0.90** | **0.82** | **13.3** |
 
+**On every push.** CI runs both evals without a language model and fails when a score drops below its floor:
+
+```bash
+python evaluation/evaluate_retrieval.py --no-rerank --min-hit1 0.95 --min-mrr 0.975
+python evaluation/evaluate_answers.py --provider retrieval --min-recall 0.6 --min-validity 0.45
+```
+
+`--provider retrieval` replaces the model with fixed rules: look up the code names in the question in the graph, search for the question, and cite every passage that comes back. The scores therefore measure retrieval, the graph tools and the citation numbering, not how well a model writes, and they are lower than a real model's because nothing is filtered out: about 0.7 file recall and 0.5 valid citations in both modes. They move a little with every change, because this repository is part of what is searched. `--index-dir` keeps the indexes between runs, so only changed files are embedded again.
+
 ---
 
 ## 🧪 Tests and code style
@@ -319,6 +388,54 @@ pytest -m slow      # end-to-end tests with the real models, and the worker on R
 ruff check .        # lint (rules in ruff.toml)
 ruff format .       # format to the project style (120-character lines)
 ```
+
+---
+
+## 🐳 Deploy with Docker Compose
+
+`docker-compose.yml` runs the whole app on one machine: the Next.js app, the API, the index worker, Qdrant, Redis and
+Postgres, each with a health check and its data in a named volume.
+
+```bash
+docker compose up -d --build    # first build takes a few minutes; then open http://127.0.0.1:3000
+docker compose ps               # every service should show (healthy)
+docker compose logs -f api worker
+docker compose down             # stop; add -v to also delete the indexes, clones and database
+```
+
+- The app is on `127.0.0.1:3000` and the API on `127.0.0.1:8000` (for the CLI and the MCP server with
+  `RAG_API_URL`). Qdrant, Redis and Postgres are not published at all; only the API and the worker reach them.
+- Folders to index are mounted read-only at `/workspace`: `RAG_WORKSPACE=/path/to/your/code docker compose up -d`,
+  then open `/workspace` (or a folder inside it) in the app. The default is `./sample_codebase`. GitHub repos are
+  cloned into the `repos` volume, and the embedding model is downloaded once into the `models` volume.
+- The model is the Ollama on the host, reached at `host.docker.internal:11434` (`DOCKER_OLLAMA_HOST` to change it,
+  `OLLAMA_MODEL` for the model, default `qwen3.5:4b`). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0` so
+  containers can reach it. `HF_TOKEN` or `ANTHROPIC_API_KEY` in `.env` or the shell use those providers instead.
+- Optional, as in the sections above: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` for sign-in (callback
+  `http://127.0.0.1:3000/api/auth/github/callback`), `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` for tracing,
+  `POSTGRES_PASSWORD` for the database, `RAG_WEB_PORT` / `RAG_API_PORT` for other ports.
+- Embeddings run on the CPU inside the containers; the first index of a large repo is slower than on a GPU.
+
+### Public demo
+
+The ports listen on `127.0.0.1`, so on a server the stack stays private until a reverse proxy with HTTPS points at the
+web app. With [Caddy](https://caddyserver.com), which gets the certificate itself, the whole `Caddyfile` is:
+
+```text
+demo.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+1. Point the domain at the server and open ports 80 and 443 only; leave 3000 and 8000 closed.
+2. In `.env`, set `POSTGRES_PASSWORD` before the first start, and `HF_TOKEN` or `ANTHROPIC_API_KEY` if the server has
+   no GPU for Ollama.
+3. For sign-in, register the OAuth app with `https://demo.example.com/api/auth/github/callback` and set the same address
+   as `GITHUB_REDIRECT_URI`; session cookies are then marked Secure.
+4. Mount only code that visitors may read: `RAG_WORKSPACE` is open to everyone who can reach the page.
+
+The app has no rate limits, and anyone can index public repos and ask questions without signing in. Set a spending limit
+on the model key, or put a password on the proxy (`basic_auth` in Caddy).
 
 ---
 

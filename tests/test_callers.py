@@ -54,8 +54,8 @@ def test_sample_codebase_definitions_have_their_exact_lines():
 def test_who_calls_in_this_repo_matches_the_hand_checked_lists():
     graph = graph_of(ROOT / "rag_pipeline")
 
-    assert callers(graph, "open_store") == [("pipeline.py", 99, "RAGPipeline.__init__")]
+    assert callers(graph, "open_store") == [("pipeline.py", 105, "RAGPipeline.__init__")]
     assert callers(graph, "extract_graph") == [
-        ("pipeline.py", 127, "RAGPipeline._file_graphs"),
-        ("wiki.py", 300, "graph_of"),
+        ("pipeline.py", 133, "RAGPipeline._file_graphs"),
+        ("wiki.py", 302, "graph_of"),
     ]

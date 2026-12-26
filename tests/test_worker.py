@@ -98,7 +98,9 @@ def test_worker_job_clones_github_repos(codebase, qdrant_settings, fake_embeddin
     import api.repos
 
     cloned = []
-    monkeypatch.setattr(api.repos, "clone_or_update", lambda ref, cache: cloned.append((ref.name, cache)) or codebase)
+    monkeypatch.setattr(
+        api.repos, "clone_or_update", lambda ref, cache, token=None: cloned.append((ref.name, cache, token)) or codebase
+    )
     spec = folder_spec(codebase, qdrant_settings) | {
         "kind": "github",
         "folder": None,
@@ -106,10 +108,17 @@ def test_worker_job_clones_github_repos(codebase, qdrant_settings, fake_embeddin
     }
 
     result = run_index_job("job-4", spec, MemoryJobStore(), qdrant_settings, fake_embeddings, tmp_path / "repos")
+    private = run_index_job(
+        "job-5", spec | {"token": "gho_x"}, MemoryJobStore(), qdrant_settings, fake_embeddings, tmp_path / "repos"
+    )
 
-    assert result["status"] == "done"
-    assert cloned == [("pallets/itsdangerous", tmp_path / "repos")]
+    assert result["status"] == private["status"] == "done"
+    assert cloned == [
+        ("pallets/itsdangerous", tmp_path / "repos", None),
+        ("pallets/itsdangerous", tmp_path / "repos", "gho_x"),
+    ]
     assert result["folder"] == str(codebase)
+    assert "gho_x" not in str(private)
 
 
 def test_worker_mode_refuses_chroma():
