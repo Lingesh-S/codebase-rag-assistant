@@ -18,7 +18,7 @@ fastembed>=0.10.0,<1
 rank-bm25>=0.2.2,<0.3
 qdrant-client>=1.21.0,<2  # optional server store: RAG_VECTOR_STORE=qdrant
 psycopg[binary]>=3.3.10,<4  # code graph in Postgres, used when RAG_DATABASE_URL is set
-tree-sitter-language-pack>=2.2.0,<3  # structure-aware chunks for non-Python languages
+tree-sitter-language-pack>=1.25,<2  # structure-aware chunks for non-Python languages
 
 # LLM providers (pick one at runtime)
 huggingface_hub>=2.8.0,<3
