@@ -1,0 +1,17 @@
+# Kept out of the API and worker images: secrets, local indexes and caches, and the web app (its own image).
+.env
+.git
+.github
+.devcontainer
+.streamlit
+venv
+.venv
+chroma_db
+.repos
+.cache
+.pytest_cache
+.ruff_cache
+**/__pycache__
+*.pdf
+web
+node_modules

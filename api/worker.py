@@ -91,6 +91,7 @@ class WorkerSettings:
     redis_settings = redis_settings()
     max_jobs = 1  # one embedding model on one GPU; parallel jobs would only contend for it
     job_timeout = 3 * 3600
+    keep_result = 0  # progress lives in RedisJobStore; arq's own result copy would keep the spec (and any token)
     handle_signals = sys.platform != "win32"  # asyncio has no signal handlers on Windows; Ctrl+C still stops it
 
 

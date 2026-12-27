@@ -34,6 +34,11 @@ class ChatIn(BaseModel):
     mode: Literal["agent", "oneshot"] = Field(
         "agent", description="agent lets the model search and read files with tools; oneshot retrieves once"
     )
+    thread_id: str | None = Field(None, description="Save the question and answer in this thread")
+
+
+class ThreadIn(BaseModel):
+    title: str = Field("", max_length=200, description="Empty takes the first question as the title")
 
 
 class SearchIn(BaseModel):

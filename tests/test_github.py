@@ -88,3 +88,32 @@ def test_git_never_prompts_for_credentials(monkeypatch, tmp_path):
 
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert seen["timeout"] > 0
+
+
+def test_a_token_travels_as_a_header_never_on_the_command_line(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"], seen["env"] = cmd, kwargs["env"]
+        (tmp_path / "cache" / "o__r" / ".git").mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(github.subprocess, "run", fake_run)
+    clone_or_update(parse_github_url("https://github.com/o/r"), tmp_path / "cache", token="gho_secret")
+
+    assert not any("gho_secret" in arg for arg in seen["cmd"])
+    env = seen["env"]
+    assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraHeader"
+    assert env["GIT_CONFIG_VALUE_0"].startswith("Authorization: Basic ")
+    assert "gho_secret" not in env["GIT_CONFIG_VALUE_0"]  # base64 of x-access-token:<token>
+
+
+def test_a_failed_private_clone_never_echoes_the_token(monkeypatch, tmp_path):
+    def fake_run(cmd, **kwargs):
+        raise subprocess.CalledProcessError(128, cmd, stderr="fatal: repository not found")
+
+    monkeypatch.setattr(github.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError) as failure:
+        clone_or_update(parse_github_url("https://github.com/o/r"), tmp_path / "cache", token="gho_secret")
+
+    assert "gho_secret" not in str(failure.value)

@@ -1,0 +1,251 @@
+/* web/src/app/globals.css */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-code: var(--code);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --radius-lg: 0.625rem;
+  --radius-md: 0.5rem;
+}
+
+/* Graphite: surfaces a step apart, hairline borders, one blue accent for actions and citations. */
+:root {
+  color-scheme: light dark;
+  --background: #ffffff;
+  --panel: #f6f7f9;
+  --panel-2: #eceef2;
+  --code: #ffffff;
+  --muted: #eceef2;
+  --foreground: #16191d;
+  --muted-foreground: #57606a;
+  --faint: #636c76;
+  --primary: #2f5fd0;
+  --primary-foreground: #ffffff;
+  --primary-soft: rgb(47 95 208 / 0.1);
+  --secondary: #eceef2;
+  --secondary-foreground: var(--foreground);
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --destructive: #cf222e;
+  --border: #e1e4e8;
+  --input: #d0d7de;
+  --ring: #2f5fd0;
+  --cited: rgb(47 95 208 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0c0f;
+    --panel: #0f1216;
+    --panel-2: #151a20;
+    --code: #0a0c0f;
+    --muted: #1b2129;
+    --foreground: #e6e9ed;
+    --muted-foreground: #8a939e;
+    --faint: #768390;
+    --primary: #7aa2ff;
+    --primary-foreground: #0a0c0f;
+    --primary-soft: rgb(122 162 255 / 0.13);
+    --secondary: #1b2129;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --destructive: #f85149;
+    --border: #222831;
+    --input: #2c3440;
+    --ring: #7aa2ff;
+    --cited: rgb(122 162 255 / 0.09);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/70;
+  }
+  body {
+    @apply bg-background font-sans text-sm leading-relaxed text-foreground antialiased;
+  }
+  ::selection {
+    background: var(--primary-soft);
+  }
+  input[type="checkbox"] {
+    accent-color: var(--primary);
+  }
+}
+
+@layer components {
+  .brand-mark {
+    @apply block size-[18px] shrink-0 rounded-[5px];
+    background: conic-gradient(from 210deg, #7aa2ff, #a78bfa, #3fb9b0, #7aa2ff);
+  }
+
+  /* A faint wash of the accent behind the start page's headline. */
+  .start-hero {
+    background: radial-gradient(720px 340px at 50% -60px, var(--primary-soft), transparent 70%);
+  }
+
+  .badge {
+    @apply shrink-0 rounded-full border px-2 py-px text-[0.6875rem] font-medium text-muted-foreground;
+  }
+
+  .status-dot {
+    @apply block size-2 rounded-full bg-faint;
+  }
+  .status-dot[data-status="ready"] {
+    @apply bg-ok;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+  }
+  .status-dot[data-status="indexing"] {
+    @apply animate-pulse bg-primary;
+  }
+  .status-dot[data-status="failed"] {
+    @apply bg-destructive;
+  }
+
+  .empty {
+    @apply px-6 py-8 text-muted-foreground;
+  }
+
+  .tree-row {
+    @apply flex w-full items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[0.8125rem] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 aria-[current]:bg-primary-soft aria-[current]:text-foreground;
+  }
+
+  .pill-accent {
+    @apply shrink-0 rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary;
+  }
+
+  .kbd {
+    @apply inline-block rounded border border-b-2 px-1 font-sans text-[0.6875rem] leading-4 text-muted-foreground;
+  }
+
+  .source-card {
+    @apply flex w-full items-center gap-2.5 rounded-lg border bg-panel-2 px-2.5 py-1.5 text-left hover:border-input focus-visible:outline-2 disabled:opacity-50;
+  }
+  .source-card:hover .cite-number {
+    @apply bg-primary text-primary-foreground;
+  }
+
+  .chip {
+    @apply rounded-full border bg-panel-2 px-3 py-1 text-left text-[0.8125rem] text-muted-foreground hover:border-input hover:text-foreground focus-visible:outline-2;
+  }
+
+  .send-button {
+    @apply grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40;
+  }
+
+  .step {
+    @apply truncate;
+  }
+
+  .cite,
+  .cite-number {
+    @apply inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded-[5px] bg-primary-soft px-1 text-[0.6875rem] font-semibold text-primary tabular-nums transition-colors;
+  }
+
+  .cite {
+    @apply mx-0.5 cursor-pointer align-text-bottom hover:bg-primary hover:text-primary-foreground focus-visible:outline-2;
+  }
+
+  .progress {
+    @apply block h-1.5 w-full appearance-none overflow-hidden rounded-full bg-muted;
+  }
+  .progress::-webkit-progress-bar {
+    @apply bg-muted;
+  }
+  .progress::-webkit-progress-value {
+    @apply bg-primary transition-[width] duration-300;
+  }
+  .progress::-moz-progress-bar {
+    @apply bg-primary;
+  }
+
+  .answer {
+    @apply space-y-3 break-words;
+  }
+  .answer a {
+    @apply text-primary underline underline-offset-2;
+  }
+  .answer h1,
+  .answer h2,
+  .answer h3 {
+    @apply text-base font-semibold;
+  }
+  .answer ul {
+    @apply list-disc space-y-1 pl-5;
+  }
+  .answer ol {
+    @apply list-decimal space-y-1 pl-5;
+  }
+  .answer code {
+    @apply rounded bg-muted px-1 font-mono text-[0.85em];
+  }
+  .answer pre {
+    @apply overflow-x-auto rounded-lg bg-muted p-3;
+  }
+  .answer pre code {
+    @apply bg-transparent p-0;
+  }
+  .answer table {
+    @apply block overflow-x-auto text-sm;
+  }
+  .answer th,
+  .answer td {
+    @apply border px-2 py-1 text-left;
+  }
+
+  .code {
+    @apply font-mono text-[0.8125rem] leading-6;
+  }
+  .code li {
+    @apply relative flex w-max min-w-full pr-4;
+  }
+  .code li::before {
+    content: attr(data-line);
+    @apply sticky left-0 z-10 w-14 shrink-0 bg-code pr-4 text-right text-faint tabular-nums select-none;
+  }
+  .code li[data-cited],
+  .code li[data-cited]::before {
+    background: var(--cited);
+  }
+  .code li[data-cited]::before {
+    @apply font-semibold text-primary;
+    box-shadow: inset 2px 0 0 var(--primary);
+  }
+  /* The citation number beside the first line of a cited range. */
+  .code li[data-cite-mark]::after {
+    content: attr(data-cite-mark);
+    @apply absolute top-1 left-1.5 z-20 grid h-4 min-w-4 place-items-center rounded bg-primary px-1 font-sans text-[0.625rem] leading-none font-semibold text-primary-foreground select-none;
+  }
+  .code code {
+    @apply whitespace-pre;
+    tab-size: 4;
+  }
+  .code code span {
+    color: var(--shiki-light);
+  }
+  @media (prefers-color-scheme: dark) {
+    .code code span {
+      color: var(--shiki-dark);
+    }
+  }
+}

@@ -9,8 +9,17 @@ from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from loaders.code_loader import read_text
-from rag_pipeline.generator import LLM, SYSTEM_PROMPT, ToolCall, build_messages, trim_history
-from rag_pipeline.pipeline import RAGPipeline, Sources, Step, Token
+from rag_pipeline import tracing
+from rag_pipeline.generator import (
+    LLM,
+    SYSTEM_PROMPT,
+    ToolCall,
+    build_messages,
+    call_tools,
+    stream_reply,
+    trim_history,
+)
+from rag_pipeline.pipeline import RAGPipeline, Sources, Step, Token, answer_text
 from utils.chunker import chunk_body
 from vectorstore.vector_store import StoredChunk
 
@@ -166,8 +175,10 @@ class CodebaseTools:
         tool = next((t for t in TOOLS if t["name"] == call.name), None)
         if tool is None:
             raise ToolError(f"Unknown tool {call.name}. Use one of: {', '.join(t['name'] for t in TOOLS)}")
-        args = self._validate(tool, call.arguments)
-        return getattr(self, call.name)(**args)
+        with tracing.span(call.name, "tool", call.arguments) as step:
+            label, result = getattr(self, call.name)(**self._validate(tool, call.arguments))
+            step.set("output", result)
+        return label, result
 
     @staticmethod
     def _validate(tool: dict, arguments) -> dict:
@@ -401,7 +412,7 @@ class Agent:
             if out_of_budget:
                 messages.append({"role": "user", "content": FORCE_ANSWER})
             try:
-                turn = self.llm.call_tools(AGENT_SYSTEM_PROMPT, messages, [] if out_of_budget else TOOLS)
+                turn = call_tools(self.llm, AGENT_SYSTEM_PROMPT, messages, [] if out_of_budget else TOOLS)
             except Exception:
                 # A model without tool support fails on its first turn; a dropped connection can fail later.
                 # Either way, answer from whatever was found so far.
@@ -452,7 +463,7 @@ class Agent:
         messages, used = build_messages(question, passages, history, self.rag.settings.max_context_chars)
         yield Sources(question, used)
         yield Step("Writing the answer")
-        for text in self.llm.stream(SYSTEM_PROMPT, messages):
+        for text in stream_reply(self.llm, SYSTEM_PROMPT, messages):
             yield Token(text)
 
 
@@ -469,4 +480,5 @@ def agent_events(
     k: int | None = None,
     rerank: bool = False,
 ) -> Iterator[Step | Sources | Token]:
-    return Agent(rag, llm, k or SEARCH_K, rerank).answer_events(question, history)
+    events = Agent(rag, llm, k or SEARCH_K, rerank).answer_events(question, history)
+    return tracing.stream("agent", events, answer_text, kind="agent", input=question)

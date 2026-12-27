@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from langchain_core.embeddings import Embeddings
 
+from rag_pipeline import tracing
 from rag_pipeline.pipeline import RAGPipeline, RAGSettings
 from retriever.code_retriever import tokenize_code
 
@@ -72,6 +73,12 @@ def write(root: Path, relative: str, content: str | bytes) -> Path:
     else:
         path.write_text(textwrap.dedent(content).lstrip("\n"), encoding="utf-8")
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_tracing(monkeypatch):
+    """Keeps test runs out of a Langfuse project configured in .env."""
+    monkeypatch.setattr(tracing, "_provider", None)
 
 
 @pytest.fixture

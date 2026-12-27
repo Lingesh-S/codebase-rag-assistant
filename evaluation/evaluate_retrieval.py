@@ -4,6 +4,7 @@
 #
 #   python -m evaluation.evaluate_retrieval
 #   python -m evaluation.evaluate_retrieval --embedding-model jinaai/jina-embeddings-v2-base-code
+#   python -m evaluation.evaluate_retrieval --no-rerank --min-hit1 0.95 --min-mrr 0.975    # fails below the floors
 #   python -m evaluation.evaluate_retrieval --store qdrant    # needs Qdrant running, or --qdrant-url :memory:
 
 import argparse
@@ -56,7 +57,7 @@ def evaluate(rag: RAGPipeline, cases: list[dict], mode: str, rerank: bool, k: in
     }
 
 
-def main(argv=None):
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Compare retrieval strategies on a labelled question set.")
     parser.add_argument("--codebase", default=str(ROOT / "sample_codebase"))
     parser.add_argument("--golden", default=str(ROOT / "evaluation" / "golden_set.json"))
@@ -65,6 +66,9 @@ def main(argv=None):
     parser.add_argument("--chunk-size", type=int, default=RAGSettings.chunk_size)
     parser.add_argument("--store", choices=VECTOR_STORES, default="chroma")
     parser.add_argument("--qdrant-url", default=None, help="default: QDRANT_URL or http://127.0.0.1:6333")
+    parser.add_argument("--no-rerank", action="store_true", help="skip the configuration that needs the reranker")
+    parser.add_argument("--min-hit1", type=float, default=None, help="fail when hybrid hit@1 is lower")
+    parser.add_argument("--min-mrr", type=float, default=None, help="fail when hybrid MRR is lower")
     args = parser.parse_args(argv)
 
     cases = json.loads(Path(args.golden).read_text(encoding="utf-8"))
@@ -81,17 +85,19 @@ def main(argv=None):
         settings,
         collection_name="evaluation",
         embedding=get_embedding_model(args.embedding_model),
-        reranker=get_reranker(args.rerank_model),
+        reranker=None if args.no_rerank else get_reranker(args.rerank_model),
     )
     rag.store.reset()  # a Qdrant collection outlives the run, so start from an empty one
     stats = rag.build_knowledge_base()
     print(f"{len(cases)} questions | {stats.total_files} files, {stats.total_chunks} chunks | store: {args.store}")
-    print(f"embedding: {args.embedding_model} | reranker: {args.rerank_model}\n")
+    print(f"embedding: {args.embedding_model} | reranker: {'none' if args.no_rerank else args.rerank_model}\n")
 
     print(f"{'config':<17}" + "".join(f"{'hit@' + str(c):>8}" for c in CUTOFFS) + f"{'MRR':>8}{'ms/query':>10}")
-    all_misses = {}
+    all_misses, results = {}, {}
     for name, mode, rerank in CONFIGS:
-        result = evaluate(rag, cases, mode, rerank)
+        if rerank and args.no_rerank:
+            continue
+        result = results[name] = evaluate(rag, cases, mode, rerank)
         all_misses[name] = result["misses"]
         print(
             f"{name:<17}"
@@ -105,6 +111,13 @@ def main(argv=None):
     if args.store == "qdrant":
         rag.store.client.delete_collection(rag.store.collection_name)
 
+    failed = False
+    for label, key, floor in (("hit@1", "hit@1", args.min_hit1), ("MRR", "mrr", args.min_mrr)):
+        if floor is not None and results["hybrid"][key] < floor:
+            print(f"hybrid {label} is {results['hybrid'][key]:.3f}, below {floor}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

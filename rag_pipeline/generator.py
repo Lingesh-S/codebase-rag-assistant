@@ -8,6 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from rag_pipeline import tracing
 from utils.chunker import chunk_body
 from vectorstore.vector_store import StoredChunk
 
@@ -172,6 +173,57 @@ def function_tools(tools: list[dict]) -> list[dict]:
     return [{"type": "function", "function": tool} for tool in tools]
 
 
+# ---- Traced model calls --------------------------------------------------------------
+
+
+def stream_reply(llm: LLM, system: str, messages: list[dict], **options) -> Iterator[str]:
+    """llm.stream, recorded as a model call in the trace."""
+    return tracing.stream(
+        "llm",
+        iter(llm.stream(system, messages, **options)),
+        kind="generation",
+        model=llm.model,
+        input=traced_messages(system, messages),
+    )
+
+
+def call_tools(llm, system: str, messages: list[dict], tools: list[dict]) -> ToolTurn:
+    """llm.call_tools, recorded as a model call in the trace."""
+    with tracing.span("llm", "generation", traced_messages(system, messages), llm.model) as call:
+        turn = llm.call_tools(system, messages, tools)
+        call.set("output", {"text": turn.text, "tool_calls": traced_calls(turn.calls)} if turn.calls else turn.text)
+    return turn
+
+
+def traced_calls(calls: list[ToolCall]) -> list[dict]:
+    return [{"name": c.name, "arguments": c.arguments} for c in calls]
+
+
+def traced_messages(system: str, messages: list[dict]) -> list[dict]:
+    """The conversation as plain data, without the provider's own reply objects."""
+    out = [{"role": "system", "content": system}]
+    for m in messages:
+        plain = {key: m[key] for key in ("role", "name", "content") if key in m}
+        out.append(plain | ({"tool_calls": traced_calls(m["tool_calls"])} if "tool_calls" in m else {}))
+    return out
+
+
+def record_openai_usage(reply) -> None:
+    usage = getattr(reply, "usage", None)
+    if usage:
+        tracing.record_usage(usage.prompt_tokens, usage.completion_tokens)
+
+
+def record_anthropic_usage(message) -> None:
+    usage = getattr(message, "usage", None)
+    if usage:
+        tracing.record_usage(usage.input_tokens, usage.output_tokens)
+
+
+def record_ollama_usage(reply) -> None:
+    tracing.record_usage(getattr(reply, "prompt_eval_count", None), getattr(reply, "eval_count", None))
+
+
 # ---- Providers ---------------------------------------------------------------------
 
 
@@ -203,6 +255,7 @@ class HuggingFaceLLM:
             stream=True,
         )
         for chunk in response:
+            record_openai_usage(chunk)  # some providers send the counts with the last chunk
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
 
@@ -214,6 +267,7 @@ class HuggingFaceLLM:
             temperature=self.temperature,
             tools=function_tools(tools) or None,
         )
+        record_openai_usage(response)
         message = response.choices[0].message
         calls = [
             ToolCall(call.id, call.function.name, parse_arguments(call.function.arguments))
@@ -250,6 +304,7 @@ class AnthropicLLM:
         ) as stream:
             yield from stream.text_stream
             final = stream.get_final_message()
+        record_anthropic_usage(final)
         if final.stop_reason == "refusal":
             yield "\n\n_The model declined to answer this request._"
         elif final.stop_reason == "max_tokens":
@@ -270,6 +325,7 @@ class AnthropicLLM:
             **({"tools": tool_params} if tool_params else {}),
         ) as stream:
             final = stream.get_final_message()
+        record_anthropic_usage(final)
         if final.stop_reason == "refusal":
             return ToolTurn("_The model declined to answer this request._", [])
         text = "".join(block.text for block in final.content if block.type == "text")
@@ -334,6 +390,7 @@ class OllamaLLM:
                     **quick,
                 )
                 for part in response:
+                    record_ollama_usage(part)
                     if part.message.content:
                         started = True
                         yield part.message.content
@@ -358,6 +415,7 @@ class OllamaLLM:
             },
             keep_alive=self.keep_alive,
         )
+        record_ollama_usage(response)
         message = response.message
         # Ollama gives calls no ids; numbering them keeps the conversation the same shape for every provider.
         calls = [
@@ -465,7 +523,7 @@ def build_messages(
 def complete(
     llm: LLM, system: str, messages: list[dict], max_tokens: int | None = None, effort: str | None = None
 ) -> str:
-    return "".join(llm.stream(system, messages, max_tokens=max_tokens, effort=effort))
+    return "".join(stream_reply(llm, system, messages, max_tokens=max_tokens, effort=effort))
 
 
 def is_follow_up(question: str) -> bool:

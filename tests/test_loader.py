@@ -76,10 +76,10 @@ def test_extract_zip_rejects_path_traversal(tmp_path):
     assert not (tmp_path / "escaped.py").exists()
 
 
-def git(*args, cwd):
+def git(*args, cwd, check=True):
     import subprocess
 
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(["git", *args], cwd=cwd, check=check, capture_output=True)
 
 
 def test_git_repos_respect_gitignore(tmp_path):
@@ -112,3 +112,23 @@ def test_a_folder_that_git_ignores_entirely_is_still_walked(tmp_path):
     git("init", "-q", cwd=tmp_path)
 
     assert {d.metadata["source"] for d in load_codebase(package)} == {"core.py"}
+
+
+def test_a_file_with_merge_conflicts_is_loaded_once(tmp_path):
+    def commit(text):
+        (tmp_path / "app.py").write_text(text, encoding="utf-8")
+        git("add", "app.py", cwd=tmp_path)
+        git("commit", "-q", "-m", "edit", cwd=tmp_path)
+
+    git("init", "-q", cwd=tmp_path)
+    git("config", "user.name", "Test", cwd=tmp_path)
+    git("config", "user.email", "test@example.com", cwd=tmp_path)
+    commit("x = 0\n")
+    git("switch", "-q", "-c", "other", cwd=tmp_path)
+    commit("x = 1\n")
+    git("switch", "-q", "-", cwd=tmp_path)
+    commit("x = 2\n")
+    git("merge", "other", cwd=tmp_path, check=False)  # exits 1 on the conflict
+    assert "<<<<<<<" in (tmp_path / "app.py").read_text(encoding="utf-8")
+
+    assert [doc.metadata["source"] for doc in load_codebase(tmp_path)] == ["app.py"]

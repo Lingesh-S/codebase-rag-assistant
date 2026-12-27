@@ -8,6 +8,7 @@ from pathlib import Path
 from embeddings.embedder import DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, get_embedding_model, get_reranker
 from graph.store import MemoryGraph, PostgresGraph, open_graph
 from loaders.code_loader import load_codebase
+from rag_pipeline import tracing
 from rag_pipeline.generator import (
     LLM,
     MAX_CONTEXT_CHARS,
@@ -15,6 +16,7 @@ from rag_pipeline.generator import (
     build_messages,
     condense_question,
     is_follow_up,
+    stream_reply,
 )
 from retriever.code_retriever import HybridRetriever
 from utils.chunker import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, chunk_documents
@@ -71,6 +73,10 @@ class Sources:
 @dataclass
 class Token:
     text: str
+
+
+def answer_text(event: Step | Sources | Token) -> str:
+    return event.text if isinstance(event, Token) else ""
 
 
 def open_store(settings: RAGSettings, embedding, collection_name: str) -> CodeVectorStore | QdrantStore:
@@ -137,9 +143,13 @@ class RAGPipeline:
     ) -> list[StoredChunk]:
         if rerank and self.retriever.reranker is None and self.settings.rerank_model:
             self.retriever.reranker = get_reranker(self.settings.rerank_model)
-        return self.retriever.retrieve(
-            query, k or self.settings.top_k, self.settings.retrieval_mode, rerank, path_prefix=path_prefix
-        )
+        k, mode = k or self.settings.top_k, self.settings.retrieval_mode
+        request = {"query": query, "k": k, "mode": mode, "rerank": rerank, "path_prefix": path_prefix}
+        with tracing.span("retrieval", "retriever", request) as step:
+            chunks = self.retriever.retrieve(query, k, mode, rerank, path_prefix=path_prefix)
+            keys = ("source", "start_line", "end_line", "symbol")
+            step.set("output", [{key: c.metadata.get(key) for key in keys} | {"score": c.score} for c in chunks])
+        return chunks
 
     def answer_events(
         self,
@@ -151,6 +161,18 @@ class RAGPipeline:
         rerank: bool = False,
     ) -> Iterator[Step | Sources | Token]:
         """Yields an answer as it is produced: progress steps, the sources used, then the reply's tokens."""
+        events = self._answer_events(question, llm, history, rewrite_followups, k, rerank)
+        return tracing.stream("oneshot", events, answer_text, kind="chain", input=question)
+
+    def _answer_events(
+        self,
+        question: str,
+        llm: LLM | None,
+        history: list[dict] | None,
+        rewrite_followups: bool,
+        k: int | None,
+        rerank: bool,
+    ) -> Iterator[Step | Sources | Token]:
         search_query = question
         if llm is not None and history and rewrite_followups and is_follow_up(question):
             yield Step("Rewriting the follow-up question")
@@ -163,7 +185,7 @@ class RAGPipeline:
         messages, used = build_messages(question, chunks, history, self.settings.max_context_chars)
         yield Sources(search_query, used)
         yield Step("Writing the answer")
-        for text in llm.stream(SYSTEM_PROMPT, messages):
+        for text in stream_reply(llm, SYSTEM_PROMPT, messages):
             yield Token(text)
 
     def stream_answer(

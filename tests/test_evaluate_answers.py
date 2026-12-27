@@ -3,7 +3,7 @@ import json
 import pytest
 
 from evaluation import evaluate_answers
-from evaluation.evaluate_answers import score
+from evaluation.evaluate_answers import RetrievalLLM, score
 from graph.store import MemoryGraph
 from loaders.code_loader import load_codebase
 from rag_pipeline.generator import ToolCall, ToolTurn
@@ -89,3 +89,63 @@ def test_who_calls_questions_match_the_graph_exactly(name, repo):
     case = next(c for c in cases if c["repo"] == repo and name in c["question"])
     assert case["kind"] == "who_calls"
     assert callers <= set(case["expected_files"])
+
+
+# ---- Scoring without a model (what CI runs) ------------------------------------------------
+
+
+def test_the_retrieval_model_cites_every_passage_the_tools_found():
+    case = {
+        "repo": "sample_codebase",
+        "question": "What calls needs_reorder, and where is it defined?",
+        "expected_files": ["inventory/service.py", "inventory/models.py"],
+        "related_files": ["inventory/cli.py"],
+    }
+
+    results = evaluate_answers.evaluate([case], RetrievalLLM(), embedding=FakeEmbeddings())
+
+    row = results["agent"]["rows"][0]
+    assert row["steps"][:2] == ["Finding callers of needs_reorder", "Finding references to needs_reorder"]
+    assert row["steps"][2].startswith("Searching: What calls needs_reorder")
+    assert row["file_recall"] == 1.0
+    assert row["citations"] == len(row["sources"])
+    oneshot = results["oneshot"]["rows"][0]
+    assert oneshot["citations"] == len(oneshot["sources"]) > 0
+
+
+@pytest.fixture
+def run_main(monkeypatch, tmp_path):
+    case = {
+        "repo": "sample_codebase",
+        "question": "Who calls low_stock_report?",
+        "expected_files": ["inventory/cli.py"],
+    }
+    questions = tmp_path / "questions.json"
+    questions.write_text(json.dumps([case]), encoding="utf-8")
+    monkeypatch.setattr(evaluate_answers, "get_embedding_model", lambda name: FakeEmbeddings())
+    return lambda *args: evaluate_answers.main(["--questions", str(questions), "--provider", "retrieval", *args])
+
+
+def test_scores_at_or_above_the_floors_pass(run_main):
+    assert run_main("--modes", "agent", "--min-recall", "1.0", "--min-validity", "0.01") == 0
+
+
+def test_a_score_below_its_floor_fails_the_run(run_main, capsys):
+    assert run_main("--modes", "agent", "--min-validity", "1.01") == 1
+
+    assert "agent valid citations" in capsys.readouterr().err
+
+
+def test_a_kept_index_is_reused_by_the_next_run(run_main, monkeypatch, tmp_path):
+    index = str(tmp_path / "index")
+    assert run_main("--modes", "agent", "--index-dir", index) == 0
+    embedded = []
+
+    class Counting(FakeEmbeddings):
+        def embed_documents(self, texts):
+            embedded.extend(texts)
+            return super().embed_documents(texts)
+
+    monkeypatch.setattr(evaluate_answers, "get_embedding_model", lambda name: Counting())
+    assert run_main("--modes", "agent", "--index-dir", index) == 0
+    assert embedded == []
