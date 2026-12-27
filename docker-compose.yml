@@ -95,7 +95,7 @@ services:
       start_period: 120s
 
   qdrant:
-    image: qdrant/qdrant:v1.20.0
+    image: qdrant/qdrant:v1.21.0
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -107,7 +107,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:8.10.3-alpine
+    image: redis:8.12.2-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
