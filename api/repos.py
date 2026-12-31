@@ -1,5 +1,7 @@
 # api/repos.py
 
+import json
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -11,6 +13,8 @@ from embeddings.embedder import get_embedding_model
 from loaders.github import RepoRef, clone_or_update, parse_github_url
 from rag_pipeline.pipeline import RAGPipeline, RAGSettings
 from vectorstore.vector_store import IndexStats, collection_name_for
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -45,6 +49,16 @@ class Repo:
             "private": self.private,
         }
 
+    def to_record(self) -> dict:
+        """What is needed to list the repo again after a restart; tokens are never part of a Repo."""
+        return {
+            "kind": self.kind,
+            "location": self.location,
+            "owner": self.owner,
+            "folder": str(self.folder) if self.folder else None,
+            "stats": asdict(self.stats) if self.stats else None,
+        }
+
 
 def build_index(
     spec: dict,
@@ -68,7 +82,11 @@ def build_index(
 
 
 class RepoRegistry:
-    """The codebases this API knows about, and the index jobs that build them."""
+    """
+    The codebases this API knows about, and the index jobs that build them.
+
+    With a `saved` file the list survives a restart; without one it lives in memory only.
+    """
 
     def __init__(
         self,
@@ -76,6 +94,7 @@ class RepoRegistry:
         jobs: JobRunner | QueueJobRunner,
         embedding=None,
         repo_cache: str | Path = ".repos",
+        saved: str | Path | None = None,
     ):
         self.settings = settings
         self.jobs = jobs
@@ -83,6 +102,10 @@ class RepoRegistry:
         self.repo_cache = Path(repo_cache)
         self._repos: dict[str, Repo] = {}
         self._lock = threading.Lock()
+        self.saved = None  # set after loading, so restoring the list does not write it back
+        if saved:
+            self._load(Path(saved))
+            self.saved = Path(saved)
 
     def add_folder(self, path: str) -> tuple[Repo, bool]:
         folder = Path(path).expanduser().resolve()
@@ -109,6 +132,19 @@ class RepoRegistry:
 
     def all(self) -> list[Repo]:
         return [self.get(repo_id) for repo_id in list(self._repos)]
+
+    def open_index(self, repo: Repo) -> RAGPipeline | None:
+        """The repo's index; one built before a restart is opened on first use, None means there is none yet."""
+        with self._lock:
+            if repo.pipeline is None and repo.stats is not None and repo.folder is not None:
+                rag = self._open(repo)
+                if rag.store.count():
+                    repo.pipeline = rag
+                else:  # the index was deleted, or built with another embedding model
+                    repo.stats = None
+                    repo.status = "not_indexed" if repo.status == "ready" else repo.status
+                    self._save()
+            return repo.pipeline
 
     def index(self, repo: Repo, token: str | None = None) -> Job:
         """Starts an index job for the repo, or returns the one already running; private repos need a token."""
@@ -150,15 +186,58 @@ class RepoRegistry:
                 repo.status = "failed"
             elif repo.job.status == "done":
                 repo.folder = Path(repo.job.folder) if repo.job.folder else repo.folder
-                embedding = self.embedding or get_embedding_model(self.settings.embedding_model)
-                repo.pipeline = RAGPipeline(repo.folder, self.settings, collection_name=repo.id, embedding=embedding)
+                repo.pipeline = self._open(repo)
                 repo.stats, repo.status = IndexStats(**repo.job.stats), "ready"
+                self._save()
+
+    def _open(self, repo: Repo) -> RAGPipeline:
+        embedding = self.embedding or get_embedding_model(self.settings.embedding_model)
+        return RAGPipeline(repo.folder, self.settings, collection_name=repo.id, embedding=embedding)
+
+    def _save(self) -> None:
+        # Called with the lock held. The list is a convenience, so a full or read-only disk only logs a warning.
+        if self.saved is None:
+            return
+        partial = self.saved.with_suffix(".tmp")
+        try:
+            self.saved.parent.mkdir(parents=True, exist_ok=True)
+            records = [repo.to_record() for repo in self._repos.values()]
+            partial.write_text(json.dumps({"repos": records}, indent=2), encoding="utf-8")
+            partial.replace(self.saved)  # in one step, so a crash cannot leave half a file
+        except OSError as exc:
+            logger.warning("Could not save the repository list to %s: %s", self.saved, exc)
+
+    def _load(self, saved: Path) -> None:
+        """Lists the saved repos again; ones that can no longer be opened are left out."""
+        if not saved.is_file():
+            return
+        try:
+            records = list(json.loads(saved.read_text(encoding="utf-8"))["repos"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Ignoring the repository list in %s: %s", saved, exc)
+            return
+        for record in records:
+            try:
+                self._restore(record)
+            except (ValueError, KeyError, TypeError) as exc:
+                logger.warning("Not restoring a saved repository: %s", exc)
+
+    def _restore(self, record: dict) -> None:
+        # Through add_folder and add_github, so the allowed root and the URL checks apply again.
+        if record["kind"] == "folder":
+            repo, _ = self.add_folder(record["location"])
+        else:
+            repo, _ = self.add_github(record["location"], owner=record["owner"])
+            repo.folder = Path(record["folder"]) if record["folder"] else None
+        if record["stats"] and repo.folder and repo.folder.is_dir():
+            repo.stats, repo.status = IndexStats(**record["stats"]), "ready"
 
     def _add(self, repo: Repo) -> tuple[Repo, bool]:
         with self._lock:
             if repo.id in self._repos:
                 return self._repos[repo.id], False
             self._repos[repo.id] = repo
+            self._save()
             return repo, True
 
     def _build(self, repo: Repo, job: Job, token: str | None = None) -> dict:
@@ -170,5 +249,7 @@ class RepoRegistry:
             repo.status = "failed"
             raise
         repo.folder, job.folder = rag.codebase_path, str(rag.codebase_path)
-        repo.pipeline, repo.stats, repo.status = rag, stats, "ready"
+        with self._lock:
+            repo.pipeline, repo.stats, repo.status = rag, stats, "ready"
+            self._save()
         return asdict(stats)

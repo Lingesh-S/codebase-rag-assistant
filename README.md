@@ -192,7 +192,7 @@ python -m api            # http://127.0.0.1:8000, interactive docs at /docs
 
 By default `/chat` runs the agent: the model works through the codebase with six tools (`search_code`, `read_file`, `list_dir`, `grep`, and the graph tools `find_references` and `who_calls`, all limited to the indexed files), so it can follow a call from one file into the next. `who_calls` and `find_references` read the code graph, so they list exact call sites (file, line and the calling function), not similar-looking code; asking them again about a caller follows a chain of calls upwards. Each tool call shows up as a step (`Searching: password hashing`, `Reading api/app.py lines 40-80`), the sources are the passages it actually opened and cited, and the answer's `[n]` citations point at them. It stops after 8 tool calls. Models that cannot call tools fall back to a single retrieval, and `"mode": "oneshot"` asks for that directly.
 
-The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. Registered repositories live in memory, so register them again after a restart; their indexes stay on disk.
+The API, the CLI and the web app give the same folder or GitHub repository the same index, so an index built in one is reused by the others. The API keeps its list of registered repositories in `repos.json` in the clone folder (`RAG_REPO_CACHE`), so they are still there after a restart, with their indexes. The file never holds a GitHub token. To forget a repository, stop the API and delete its entry from the file.
 
 **GitHub sign-in, private repositories and saved threads**
 
@@ -321,7 +321,7 @@ The same files are available over HTTP: `GET /repos/{id}/files` lists what the i
 | `RAG_DATABASE_URL` | unset | Postgres address for the code graph (`postgresql://rag:rag@127.0.0.1:5432/rag` with the dev compose file); unset keeps the graph in memory |
 | `REDIS_URL` | unset | Set it to send API index jobs to the worker (`python -m api.worker`); needs `RAG_VECTOR_STORE=qdrant` |
 | `RAG_ALLOWED_ROOT` | unset | Restricts the folder-path input (web app and API) to one directory tree. Set this on public deployments. |
-| `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories |
+| `RAG_REPO_CACHE` | `.repos` | Where the API clones GitHub repositories and keeps its list of registered ones |
 | `RAG_API_URL` | unset | Makes the Streamlit app and the MCP server index and answer through a running API instead of in their own process; also tells the Next.js app where the API is |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | Turn on GitHub sign-in and private repositories (see above) |
 | `GITHUB_REDIRECT_URI` | `http://127.0.0.1:3000/api/auth/github/callback` | The callback URL registered with the OAuth app; cookies are marked Secure when it is `https` |

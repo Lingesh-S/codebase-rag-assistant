@@ -153,7 +153,7 @@ def create_app(  # noqa: PLR0913, PLR0915, PLR0917 (one function registers every
 ) -> FastAPI:
     settings = settings or RAGSettings()
     jobs = jobs or job_runner(settings, max_workers)
-    repos = RepoRegistry(settings, jobs, embedding, repo_cache)
+    repos = RepoRegistry(settings, jobs, embedding, repo_cache, saved=Path(repo_cache) / "repos.json")
     github = default_github() if github == "env" else github
     sessions = SessionStore()
     threads = threads or open_threads(settings)
@@ -196,10 +196,11 @@ def create_app(  # noqa: PLR0913, PLR0915, PLR0917 (one function registers every
 
     def ready_index(repo_id: str, session: Annotated[Session | None, Depends(current_session)] = None) -> RAGPipeline:
         repo = find_repo(repo_id, session)
-        if repo.pipeline is None:
+        rag = repos.open_index(repo)
+        if rag is None:
             busy = repo.status == "indexing"
             raise HTTPException(409, "The first index is still building" if busy else "Index this repository first")
-        return repo.pipeline
+        return rag
 
     session_dep = Annotated[Session | None, Depends(current_session)]
     repo_dep = Annotated[Repo, Depends(find_repo)]
